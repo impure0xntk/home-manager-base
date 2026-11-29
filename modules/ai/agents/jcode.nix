@@ -45,7 +45,6 @@ let
   jcodePkg = pkgs.jcode.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
       ../patches/jcode/ui-toggles.patch
-      ../patches/jcode/model-override.patch
       ../patches/jcode/system-prompt.patch
     ];
     # By default, enable "pdf" and "bedrock": https://github.com/1jehuang/jcode/blob/master/Cargo.toml

@@ -1,6 +1,4 @@
 diff --git a/crates/jcode-config-types/src/display.rs b/crates/jcode-config-types/src/display.rs
---- a/crates/jcode-config-types/src/display.rs
-+++ b/crates/jcode-config-types/src/display.rs
 @@ -100,4 +100,22 @@
      #[serde(default = "default_true")]
      pub keybinding_hints: bool,
@@ -33,9 +31,7 @@ diff --git a/crates/jcode-config-types/src/display.rs b/crates/jcode-config-type
              theme: String::new(),
              colors: std::collections::BTreeMap::new(),
 diff --git a/crates/jcode-config-types/src/lib.rs b/crates/jcode-config-types/src/lib.rs
---- a/crates/jcode-config-types/src/lib.rs
-+++ b/crates/jcode-config-types/src/lib.rs
-@@ -1135,4 +1135,10 @@
+@@ -1179,4 +1179,10 @@
      /// warning, while explained misses are informational (default: true).
      pub kv_cache_miss_notices: bool,
 +    /// Show the guided first-run onboarding screen (telemetry notice, welcome
@@ -46,15 +42,13 @@ diff --git a/crates/jcode-config-types/src/lib.rs b/crates/jcode-config-types/sr
 +    pub onboarding: bool,
      /// Update channel: "stable" (default), "preview" (v1 previews), or "main" (latest commits).
      pub update_channel: UpdateChannel,
-@@ -1152,4 +1158,5 @@
+@@ -1196,4 +1202,5 @@
              persist_memory_injections: false,
              kv_cache_miss_notices: true,
 +            onboarding: true,
              update_channel: UpdateChannel::default(),
          }
 diff --git a/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs b/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs
---- a/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs
-+++ b/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs
 @@ -75,4 +75,9 @@
      /// re-auth aren't dragged through onboarding.
      pub(super) fn maybe_begin_onboarding_flow_after_login(&mut self) {
@@ -65,22 +59,20 @@ diff --git a/crates/jcode-tui/src/tui/app/onboarding_flow_control.rs b/crates/jc
 +        }
          // If the flow is already running, a successful login means we should
          // leave the in-TUI `Login` phase and continue into model selection.
-@@ -102,4 +107,11 @@
-             return;
-         }
+@@ -100,4 +105,11 @@
+     pub(super) fn maybe_begin_onboarding_flow_on_startup(&mut self) {
+         if self.onboarding_startup_checked {
++            return;
++        }
 +        // `[features] onboarding = false`. Gate the whole flow, not just the
 +        // welcome screen: the startup path is what can push onboarding output
 +        // into an otherwise opted-out launch.
 +        if !crate::config::config().features.onboarding {
 +            self.onboarding_startup_checked = true;
-+            return;
-+        }
-         if self.onboarding_flow.is_some() {
-             self.onboarding_startup_checked = true;
+             return;
+         }
 diff --git a/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs b/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs
---- a/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs
-+++ b/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs
-@@ -1429,4 +1429,10 @@
+@@ -1432,4 +1432,10 @@
              return false;
          }
 +        // `[features] onboarding = false`. This predicate decides whether the
@@ -91,19 +83,17 @@ diff --git a/crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs b/crates/jco
 +        }
          // While the guided onboarding flow is driving the pre-suggestion phases
          // (model select / continue prompt), keep the welcome screen up even
-@@ -1468,4 +1474,9 @@
-             return Vec::new();
-         }
+@@ -1472,4 +1478,9 @@
+     pub fn suggestion_prompts(&self) -> Vec<(String, String)> {
+         if crate::tui::is_ssh_remote() {
++            return Vec::new();
++        }
 +        // `[features] onboarding = false`. The starter cards render in the
 +        // transcript itself, independently of the welcome screen.
 +        if !crate::config::config().features.onboarding {
-+            return Vec::new();
-+        }
-         let preview_mode = self.onboarding_preview_mode;
-         let is_canary = if self.is_remote {
+             return Vec::new();
+         }
 diff --git a/crates/jcode-tui/src/tui/info_widget.rs b/crates/jcode-tui/src/tui/info_widget.rs
---- a/crates/jcode-tui/src/tui/info_widget.rs
-+++ b/crates/jcode-tui/src/tui/info_widget.rs
 @@ -1006,5 +1006,8 @@
      fn default() -> Self {
          Self {
@@ -115,30 +105,27 @@ diff --git a/crates/jcode-tui/src/tui/info_widget.rs b/crates/jcode-tui/src/tui/
              widget_states: HashMap::new(),
              placements: Vec::new(),
 diff --git a/crates/jcode-tui/src/tui/ui_header.rs b/crates/jcode-tui/src/tui/ui_header.rs
---- a/crates/jcode-tui/src/tui/ui_header.rs
-+++ b/crates/jcode-tui/src/tui/ui_header.rs
-@@ -1061,4 +1061,11 @@
+@@ -1061,4 +1061,12 @@
      width: u16,
  ) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
 +    // `[display] show_header = false`. Both header sections share this render
-+    // entry point in 1.0, so one gate covers the persistent identity lines and
-+    // the secondary provider/MCP/skills inventory without changing the
-+    // test-only builders.
++    // entry point, so one gate covers the persistent identity lines and the
++    // secondary provider/MCP/skills inventory without changing the test-only
++    // builders. Callers memoize the built header, so the gate belongs inside
++    // rather than at each call site.
 +    if !crate::config::config().display.show_header {
 +        return (Vec::new(), Vec::new());
 +    }
      // No historical startup/account-router snapshot was recorded. Do not
      // manufacture one using today's version, authentication and update state.
 diff --git a/crates/jcode-tui/src/tui/ui_input.rs b/crates/jcode-tui/src/tui/ui_input.rs
---- a/crates/jcode-tui/src/tui/ui_input.rs
-+++ b/crates/jcode-tui/src/tui/ui_input.rs
-@@ -335,5 +335,16 @@
+@@ -335,7 +335,18 @@
  pub(crate) fn input_prompt_len(app: &dyn TuiState, next_prompt: usize) -> usize {
      let (prompt_char, _) = input_prompt(app);
 -    next_prompt.to_string().chars().count() + prompt_char.chars().count()
 +    prompt_number_label(next_prompt).chars().count() + prompt_char.chars().count()
-+}
-+
+ }
+ 
 +/// The number drawn ahead of the input prompt. Empty when
 +/// `[display] show_prompt_numbers = false`, so the input line renders a bare
 +/// `> ` and `input_prompt_len` reclaims the columns the digits occupied.
@@ -148,8 +135,10 @@ diff --git a/crates/jcode-tui/src/tui/ui_input.rs b/crates/jcode-tui/src/tui/ui_
 +    } else {
 +        String::new()
 +    }
- }
- 
++}
++
+ pub(crate) fn next_input_prompt_number(app: &dyn TuiState) -> usize {
+     app.compacted_hidden_user_prompts()
 @@ -356,5 +367,5 @@
      }
  
@@ -157,7 +146,7 @@ diff --git a/crates/jcode-tui/src/tui/ui_input.rs b/crates/jcode-tui/src/tui/ui_
 +    let num_str = prompt_number_label(next_prompt);
      let (prompt_char, caret_color) = input_prompt(app);
      let preview = app.voice_composer_preview();
-@@ -1644,5 +1655,5 @@
+@@ -1739,5 +1750,5 @@
  #[cfg(test)]
  pub(crate) fn draw_preview_input(frame: &mut Frame, area: Rect, next_prompt: usize) {
 -    let number = next_prompt.to_string();
@@ -165,9 +154,7 @@ diff --git a/crates/jcode-tui/src/tui/ui_input.rs b/crates/jcode-tui/src/tui/ui_
      let prompt = "> ";
      let prompt_len = number.len() + prompt.len();
 diff --git a/crates/jcode-tui/src/tui/ui_input_status_rendering.rs b/crates/jcode-tui/src/tui/ui_input_status_rendering.rs
---- a/crates/jcode-tui/src/tui/ui_input_status_rendering.rs
-+++ b/crates/jcode-tui/src/tui/ui_input_status_rendering.rs
-@@ -333,5 +333,5 @@
+@@ -398,5 +398,5 @@
  
      let (prompt_char, caret_color) = input_prompt(app);
 -    let num_str = format!("{}", next_prompt);
@@ -175,9 +162,7 @@ diff --git a/crates/jcode-tui/src/tui/ui_input_status_rendering.rs b/crates/jcod
      let prompt_len = input_prompt_len(app, next_prompt);
      let reserved_width = send_mode_reserved_width(app);
 diff --git a/crates/jcode-tui/src/tui/ui_prepare.rs b/crates/jcode-tui/src/tui/ui_prepare.rs
---- a/crates/jcode-tui/src/tui/ui_prepare.rs
-+++ b/crates/jcode-tui/src/tui/ui_prepare.rs
-@@ -652,4 +652,12 @@
+@@ -645,4 +645,12 @@
  /// keeping the header from jumping when the first prompt is sent.
  pub(crate) fn initial_header_pad_top(height: u16, header_lines: usize) -> usize {
 +    // Zero for an empty header. The whole value is "space to centre the header
@@ -190,3 +175,43 @@ diff --git a/crates/jcode-tui/src/tui/ui_prepare.rs b/crates/jcode-tui/src/tui/u
 +    }
      // Input chrome plus the always-pinned session status line below it.
      let input_reserve = 5;
+diff --git a/crates/jcode-tui/src/tui/ui_viewport/prompt_preview.rs b/crates/jcode-tui/src/tui/ui_viewport/prompt_preview.rs
+@@ -49,4 +49,17 @@
+ }
+ 
++/// Number drawn ahead of a prompt in the scrolled-off preview. Empty when
++/// `[display] show_prompt_numbers = false`. The preview is a second rendering
++/// path for the same number, so it consults the key rather than formatting
++/// digits unconditionally -- otherwise hiding the number on the live input
++/// line still leaves every scrolled-back prompt labelled.
++fn preview_number_label(number: usize) -> String {
++    if crate::config::config().display.show_prompt_numbers {
++        number.to_string()
++    } else {
++        String::new()
++    }
++}
++
+ fn prompt_preview_lines_uncached(
+     number: usize,
+@@ -60,5 +73,5 @@
+         return Vec::new();
+     }
+-    let number = number.to_string();
++    let number = preview_number_label(number);
+     let prefix = number.len() + 2;
+     let content_width = usize::from(width).saturating_sub(prefix + 2);
+@@ -152,5 +165,5 @@
+         return 0;
+     }
+-    let num_str = format!("{}", prompt_number_offset + prompt_order + 1);
++    let num_str = preview_number_label(prompt_number_offset + prompt_order + 1);
+     let prefix_len = num_str.len() + 2;
+     let content_width = area_width.saturating_sub(prefix_len as u16 + 2) as usize;
+@@ -189,5 +202,5 @@
+             (!text.is_empty()).then(|| {
+                 (
+-                    format!("{}", prompt_number_offset + idx + 1),
++                    preview_number_label(prompt_number_offset + idx + 1),
+                     text.split_whitespace().collect::<Vec<_>>().join(" "),
+                 )

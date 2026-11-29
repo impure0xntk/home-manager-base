@@ -1,6 +1,4 @@
 diff --git a/crates/jcode-base/src/prompt/system_prompt.md b/crates/jcode-base/src/prompt/system_prompt.md
---- a/crates/jcode-base/src/prompt/system_prompt.md
-+++ b/crates/jcode-base/src/prompt/system_prompt.md
 @@ -17,5 +17,4 @@
  ## Coding
  

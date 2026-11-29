@@ -29,37 +29,46 @@ the GitHub tarball of a release tag, not `master`:
 
 | | |
 | --- | --- |
-| jcode version | `1.0.0` |
-| tag | `v1.0.0` |
-| `src.outputHash` | `sha256-Iui5yqSFc+7Jc+rJAorGz0mcrPTWnRnG0BZdDKDVnQI=` |
-| `cargoHash` | `sha256-jqecPMahg6sTN50ZfQmPwwo46R2KWEYwkLPcvJLT5cs=` |
-| `src.url` | `https://github.com/1jehuang/jcode/archive/refs/tags/v1.0.0.tar.gz` |
+| jcode version | `1.1.7` |
+| tag | `v1.1.7` |
+| `src.outputHash` | `sha256-c0FUu6NDwNFBN2jdRsilulLx0nR7r2/5pkxvTXVPIik=` |
+| `cargoHash` | `sha256-9R+w0/E9iXnFYDaw0+IUiyHhXs5J54+Fj1GL+Yr70Ng=` |
+| `src.url` | `https://github.com/1jehuang/jcode/archive/refs/tags/v1.1.7.tar.gz` |
 | package source | `numtide/llm-agents.nix`, `packages/jcode/package.nix` |
-| `llm-agents` pin | `3e6e622935b31f805b3ef893d71b97c1469965e1` |
+| `llm-agents` pin | `258e063b4dc28f433c3e3a3ec490905a466513ae` |
 
-### Drift worth knowing at 1.0.0
+### Drift worth knowing at 1.1.7
 
-The shared header builder and input composer both gained new responsibilities, so
-those gates must cover the actual render paths rather than the older helpers:
+Upstream closed the bug `model-override.patch` existed to work around, so that
+patch is **gone**, not re-derived. `jcode --model X` now reaches an
+already-running daemon on its own: `client_initial_model_spec` builds a spec in
+`src/cli/dispatch.rs`, `run_tui_client` stages it via `set_initial_model_spec`,
+and `handle_post_connect` sends `Request::SetModel` once history has loaded.
+Keeping the patch would mean two mechanisms racing over the same request.
 
-- `build_header_sections` is still the shared render entry point for the
-  persistent and secondary headers. The gate belongs before its replay guard,
-  so both sections stay hidden in normal rendering and the test-only wrappers
-  remain untouched.
-- `prompt_number_label` is used by the live composer width calculation,
-  wrapped-input preview and status renderer. Keep them on one helper so hidden
-  numbers do not leave reserved columns or reappear in one rendering path.
-- `initial_header_pad_top` takes `header_lines: usize`; the empty-header guard
-  collapses the vertical centering gap when the rendered header height is zero,
-  not when the config flag is off. This remains valid if any other path
-  produces an empty header.
+What that removes, and what it leaves:
 
-All other gates still apply to the same behavior as the preceding release:
-onboarding is suppressed on both startup and after-login paths, the welcome
-screen and starter cards have independent gates, and the info widget can still
-be toggled back on.
+- Provider-prefixed specs (`openai-api:`, `claude:`, a named `<profile>:`) resolve
+  server-side through `explicit_model_provider_prefix`, so the flag's full
+  syntax works without the patch.
+- `--provider` / `--provider-profile` are still server-wide and still need a
+  restart. That is upstream behaviour now too: the surviving warning says
+  "provider-only flags without --model" rather than lumping `--model` in.
 
-Every hunk is re-derived against the 1.0.0 tree, so `patch -p1` reports no
+The two remaining patches are re-derived against this tree:
+
+- The header gate still sits inside `build_header_sections`, which now feeds a
+  memoized `prepare_header_cached`. Putting the gate at a call site instead
+  would be defeated by that cache, so it has to stay inside the builder.
+- `prompt_number_label` gained a second consumer. 1.1.7 added the scrolled-off
+  prompt preview (`ui_viewport/prompt_preview.rs`), which formats the same
+  number in three further places. Those get their own `preview_number_label`,
+  because they live in another module and take an offset plus an index rather
+  than the live input line's single counter.
+- Onboarding, welcome screen and starter cards keep independent gates, and the
+  info widget can still be toggled back on.
+
+Every hunk is re-derived against the 1.1.7 tree, so `patch -p1` reports no
 offsets and no fuzz. Fuzz on a later version means a gate moved and the hunk
 needs re-deriving, not a wider context.
 
@@ -94,7 +103,7 @@ both variables at once, which is why it prints the single string appended to
 itself. The source is a GitHub tarball, not a git fetch, so the tag's commit
 object is not part of the package input and cannot be verified here.
 
-If that `version` is no longer `1.0.0`, treat this directory as stale and
+If that `version` is no longer `1.1.7`, treat this directory as stale and
 follow [Upgrading](#upgrading) before anything else. A patch that still applies
 is not necessarily a patch that still means what its comment says.
 
@@ -146,6 +155,7 @@ Files and where each key is gated:
 | `crates/jcode-tui/src/tui/ui_input.rs` | one `prompt_number_label` helper used by the width calculation, the live composer, and the test-only idle resume composer |
 | `crates/jcode-tui/src/tui/ui_input_status_rendering.rs` | the status-line composer calls the same helper, so hidden numbers do not reappear in that rendering path |
 | `crates/jcode-tui/src/tui/ui_prepare.rs` | collapses the top pad when the header is empty, keyed on height rather than on the flag |
+| `crates/jcode-tui/src/tui/ui_viewport/prompt_preview.rs` | added at 1.1.7: the scrolled-off prompt preview is a second, independent rendering path for the same number and gets its own `preview_number_label` |
 
 Two of these are worth knowing about when a hunk fails to apply, because both
 are gates on *several* call sites rather than one: onboarding has three
@@ -153,72 +163,40 @@ independent render paths, and the suggestion cards are a fourth surface that
 hiding the welcome screen alone does not remove. A version bump that adds a
 fifth onboarding surface needs a new hunk, not just a re-applied one.
 
-## `model-override.patch`
+## Dropped: `model-override.patch`
 
-Makes `jcode --model X` work against the persistent daemon.
+Removed at 1.1.7. It is recorded here so the next bump does not reintroduce it.
 
-Upstream reads `--model` in the client, but the provider is constructed once, in
-the server process, at `serve` bootstrap. The client can only pass the flag
-along when it spawns the server itself, so on every launch after the first,
-`jcode --model X` is dropped with a warning. The daemon is long-lived by
-design, which means that is every launch in practice.
+The patch worked around upstream reading `--model` in the client while the
+provider is built once, in the server, at `serve` bootstrap -- so the flag was
+dropped with a warning on every launch after the first. It forwarded the value
+as `JCODE_CLIENT_MODEL_OVERRIDE` and had the client send `Request::SetModel`
+from `connect_with_session`.
 
-The patch splits the flag by what it actually is:
+Upstream 1.1.7 does that itself, and its own route is the one to rely on now:
 
-- `--model` is a per-session setting, and the client already speaks
-  `Request::SetModel` to the session it attaches to -- it is the request the
-  in-TUI `/model` command sends. So the client forwards it.
-- `--provider` is server-wide: it is chosen once at bootstrap and every
-  attached session inherits it. It still needs a restart, so the warning stays.
+- `src/cli/dispatch.rs` builds `client_initial_model_spec` when a server is
+  already running, covering `--provider` / `--model` / `--provider-profile`.
+- `run_tui_client` stages it with `set_initial_model_spec`.
+- `handle_post_connect` in `crates/jcode-tui/src/tui/app/remote/reconnect.rs`
+  takes it and sends `remote.set_model(&model_spec)` after History has loaded.
 
-| file | what the hunk does |
-| --- | --- |
-| `src/cli/dispatch.rs` | `run_default_command` sets `JCODE_CLIENT_MODEL_OVERRIDE` when a server was already running, and narrows the restart warning to `--provider` / `--provider-profile` |
-| `crates/jcode-tui/src/tui/backend.rs` | `connect_with_session` sends `Request::SetModel` after `Subscribe` and before `GetHistory` |
+The README predicted this ending: "If that text is gone upstream, the bug is
+fixed and the patch should be dropped rather than adapted." The warning text
+is gone, changed to "provider-only flags without --model", which is the
+tell -- upstream now treats `--model` as per-session and only `--provider` as
+server-wide, exactly the split the patch was making. Keeping it would put two
+mechanisms on the same request.
 
-Why an environment variable rather than a new argument threaded through
-`run_tui_client`, `App::new_for_remote_with_options` and `RemoteConnection`: the
-value has to cross a crate boundary, and this codebase already carries
-client-to-server launch state that way (`JCODE_RESUMING`,
-`JCODE_PROVIDER_PROFILE_NAME`, `JCODE_TOOL_PROFILE`, `JCODE_SSH_REMOTE`). It
-costs two files instead of five and survives more upstream churn.
+Still true of the upstream fix, so nothing is lost by dropping it:
 
-Two details that are load-bearing:
+- Provider-prefixed specs resolve server-side via
+  `explicit_model_provider_prefix`, so the flag's full syntax works.
+- `--provider` and `--provider-profile` still need a restart, as before.
+- `jcode --selfdev` and `jcode ssh` were never covered, as before.
 
-- The request goes **between** `Subscribe` and `GetHistory`, so the first
-  `History` already describes the requested model instead of rendering the
-  server default and then correcting it.
-- The override is read on **every** `connect_with_session`, not consumed once.
-  That is intentional: the flag describes this launch, not this connection, and
-  a `/reload` or a reconnect re-execs the daemon, which reloads `config.toml`.
-
-What this does not cover, and why:
-
-- `--provider` and `--provider-profile`. Server-wide, as above. A provider
-  switch still needs `jcode server reload` or a stop/start cycle.
-- `jcode --selfdev`. That path builds its own TUI launch and never reaches
-  `run_default_command`.
-- `jcode ssh`. The local client there is a bridge; the remote session belongs
-  to the remote machine's daemon.
-- `config.toml`. This is a launch-time override, like `--model` is meant to be.
-  It is not persisted, so it does not quietly rewrite the default. Making a
-  model stick is `jcode provider add --set-default`, or `Ctrl+O` in the model
-  picker, which is upstream behaviour and needs no patch.
-
-Upstream references, if any of this stops being true:
-
-- <https://github.com/1jehuang/jcode/issues/809> -- `--provider` and `--model`
-  ignored by a running server. Still open; the workaround given there is the
-  in-TUI `/model`, which is what the patch automates.
-- <https://github.com/1jehuang/jcode/issues/608> -- model selection not
-  persisted to `config.toml`. Still open, and deliberately not addressed here.
-- `crates/jcode-provider-core/src/selection.rs`, `explicit_model_provider_prefix`
-  -- the route prefixes (`openai-api:`, `claude:`, `bedrock:`, a named
-  `<profile>:`) that make a bare `--model` able to switch provider. The patch
-  reuses them, so it needs no list of its own.
-- `src/cli/dispatch.rs` in the upstream tree still carries the warning this
-  patch rewrites. If that text is gone upstream, the bug is fixed and the patch
-  should be dropped rather than adapted.
+If `--model` against a running daemon ever regresses, fix it upstream rather
+than reviving this patch: the transport it used now has an official owner.
 
 ## Verifying
 
@@ -228,7 +206,7 @@ package.
 ```bash
 # 1. Apply for real, to the tree this claims to target.
 PATCHES=.../modules/ai/patches/jcode            # this directory
-git clone --depth 1 --branch v1.0.0 https://github.com/1jehuang/jcode.git "$JCODE_SCRATCH_DIR/jcode"
+git clone --depth 1 --branch v1.1.7 https://github.com/1jehuang/jcode.git "$JCODE_SCRATCH_DIR/jcode"
 cd "$JCODE_SCRATCH_DIR/jcode"
 for p in "$PATCHES"/*.patch; do patch -p1 --forward < "$p"; done
 ```
