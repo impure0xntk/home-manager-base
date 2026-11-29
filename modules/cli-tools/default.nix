@@ -100,7 +100,6 @@ in {
     curlie      # alt curl
     up          # stdout utility
     procs       # alt ps
-    cargo-make  # taskrunner
 
     # not use frequently
     # sd          # alt sed

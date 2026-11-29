@@ -57,7 +57,6 @@ in
       nixfmt
       nix-tree
       nvd
-      deploy-rs
       nurl
     ];
 
