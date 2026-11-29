@@ -155,11 +155,6 @@ let
     }
   ) allProfiles;
 
-  configFiles = lib.mapAttrs' (name: profile: {
-    name = "codex/${name}.config.toml";
-    value.source = lib.my.toToml profile;
-  }) profiles;
-
   shellAliases = {
     cx = "codex";
   };
@@ -179,7 +174,7 @@ in
       enable = true;
       package = codex-wrapped;
       context = builtins.readFile config.my.home.ai.harness.agentsMd.source;
-      inherit settings;
+      inherit settings profiles;
     };
 
     home.packages = [ codex-acp-wrapped ];
@@ -197,6 +192,7 @@ in
         name = "codex/agents/${name}.toml";
         value.source = lib.my.toToml agentCfg;
       }) codexAgentConfigs))
+
       {
         "codex/skills" = lib.optionalAttrs config.my.home.ai.harness.enable {
           source = config.lib.file.mkOutOfStoreSymlink config.my.home.ai.harness.skillsDir;
@@ -204,19 +200,6 @@ in
         };
       }
     ];
-
-    home.activation.fixCodexConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] (
-      let
-        makeInstallCommands = lib.mapAttrsToList (targetPath: configAttr:
-          let
-            srcFile = if configAttr ? text then pkgs.writeText (baseNameOf targetPath) configAttr.text else configAttr.source;
-          in ''
-            install -D -m 644 "${srcFile}" "${config.xdg.configHome}/${targetPath}"
-          ''
-        ) configFiles;
-      in
-      lib.concatStringsSep "\n" makeInstallCommands
-    );
 
     # https://agent-plugins.org/specification#8-client-extensions
     # https://developers.openai.com/plugins/build/plugins

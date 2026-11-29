@@ -76,11 +76,13 @@ in
   };
 
   config = lib.mkIf cfg.copilot-cli.enable {
-    # TODO: refactor after home-manager 26.05
-    home.packages = [ copilot-cli-wrapped ];
+    programs.github-copilot-cli = {
+      enable = true;
+      package = copilot-cli-wrapped;
+      inherit settings;
+    };
 
     xdg.configFile = lib.mkMerge [
-      { "copilot/settings.json".text = builtins.toJSON settings; }
       {
         "copilot/skills" = lib.optionalAttrs config.my.home.ai.harness.enable {
           source = config.lib.file.mkOutOfStoreSymlink config.my.home.ai.harness.skillsDir;

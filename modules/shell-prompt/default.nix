@@ -1,4 +1,4 @@
-{ lib, config, pkgs, ... }:
+{ lib, config, ... }:
 let
 in {
   programs.powerline-go = {
@@ -20,18 +20,11 @@ in {
     };
   };
 
-  # manual init because home-manager integration is not working
-  # TODO: On home-manager 25.05 disable programs.fish.interactiveShellInit and enable programs.starship.enableInteractive instead to resolve the above.
-  # https://github.com/nix-community/home-manager/blob/1395379a7a36e40f2a76e7b9936cc52950baa1be/modules/misc/news.nix#L1858
-  programs.starship.enableBashIntegration = false;
-  programs.starship.enableFishIntegration = false;
-  programs.fish.interactiveShellInit = ''
-    \${pkgs.starship}/bin/starship init fish | source
-  '';
-
   programs.starship = {
     enable = true;
     enableTransience = true;
+    # Fish-only: init in interactive shells so transience keeps working.
+    enableInteractive = true;
     settings = {
 
       add_newline = true;
