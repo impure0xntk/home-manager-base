@@ -140,13 +140,18 @@ in {
       enableFishIntegration = true;
       defaultCommand = "fd -H --type f";
       defaultOptions = ["--height 50%" "--layout=reverse"];
-      fileWidgetCommand = defaultCommand;
-      fileWidgetOptions = [
-        "--preview 'bat --color=always --plain --line-range=:200 {}'"
-      ];
-      changeDirWidgetCommand = "fd -H --type d";
-      changeDirWidgetOptions = ["--preview 'eza --tree {} | head -200'"];
-      historyWidgetOptions = [];
+      fileWidget = {
+        command = defaultCommand;
+        options = [
+          "--preview 'bat --color=always --plain --line-range=:200 {}'"
+        ];
+      };
+      changeDirWidget = {
+        command = "fd -H --type d";
+        options = ["--preview 'eza --tree {} | head -200'"];
+      };
+      # McFly owns Ctrl-R; an empty command releases fzf's binding.
+      historyWidget.command = "";
     };
 
     bottom = {

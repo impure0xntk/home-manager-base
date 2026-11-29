@@ -274,14 +274,18 @@ in
           model = autoCompleteModelInfo.model;
         } ;
       };
-      edit_predictions = lib.optionalAttrs (autoCompleteModelInfo != null) rec {
-        provider = autoCompleteModelInfo.provider;
-        ${provider} = rec {
-          model = autoCompleteModelInfo.model;
-          prompt_format = if lib.hasInfix "qwen" model then "qwen" else "infer";
-          max_output_tokens = 64;
-        };
-      };
+      edit_predictions = lib.optionalAttrs (autoCompleteModelInfo != null) (
+        {
+          provider = autoCompleteModelInfo.provider;
+        }
+        // {
+          ${autoCompleteModelInfo.provider} = {
+            model = autoCompleteModelInfo.model;
+            prompt_format = if lib.hasInfix "qwen" autoCompleteModelInfo.model then "qwen" else "infer";
+            max_output_tokens = 64;
+          };
+        }
+      );
     };
 
     home.packages = [
