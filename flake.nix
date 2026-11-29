@@ -1,10 +1,10 @@
 {
   inputs = {
-    nixpkgs.url = "github:Nixos/nixpkgs/release-25.05";
+    nixpkgs.url = "github:Nixos/nixpkgs/release-26.11";
     nixpkgs-unstable.url = "github:Nixos/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     home-manager = {
-      url = "github:nix-community/home-manager/release-25.05";
+      url = "github:nix-community/home-manager/master"; # TODO: Use 26.11
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nix4vscode = {
