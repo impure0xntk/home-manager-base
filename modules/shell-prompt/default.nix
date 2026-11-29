@@ -1,5 +1,9 @@
 { lib, config, ... }:
 let
+  promptSymbol = ''\$'';
+  transientPromptFunc = ''
+    printf "\e[1;32m${promptSymbol}\e[0m "
+  '';
 in {
   programs.powerline-go = {
     # enable = true;
@@ -23,6 +27,7 @@ in {
   programs.starship = {
     enable = true;
     enableTransience = true;
+
     # Fish-only: init in interactive shells so transience keeps working.
     enableInteractive = true;
     settings = {
@@ -52,8 +57,8 @@ in {
       ];
       scan_timeout = 10;
       character = {
-        success_symbol = "[\\$](bold green)";
-        error_symbol = "[\\$](bold red)";
+        success_symbol = "[${promptSymbol}](bold green)";
+        error_symbol = "[${promptSymbol}](bold red)";
         vimcmd_symbol = "[<](bold green)";
       };
       directory = {
@@ -78,4 +83,10 @@ in {
       # default symbols are emojis
     };
   };
+  # To change transient prompt symbol from ">", must define starship_transient_prompt_func
+  programs.fish.interactiveShellInit = ''
+    function starship_transient_prompt_func
+      ${transientPromptFunc}
+    end
+  '';
 }
