@@ -123,5 +123,19 @@ in
         nix
       ];
     };
+
+    my.home.ai.harness.sandbox.profiles =
+    let
+      allowedDomains = [
+        "hydra.nixos.org" # For cache search
+        "tracker.security.nixos.org" # For security triage
+      ];
+      settings = {
+        network.allowedDomains = allowedDomains;
+      };
+    in {
+      fence.settings = settings;
+      yolo.settings = settings;
+    };
   };
 }
