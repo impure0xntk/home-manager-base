@@ -15,7 +15,7 @@ let
     "ls"= lib.mkForce "eza";
     "l"= lib.mkForce "eza";
     "la"= lib.mkForce "eza -a";
-    "ll"= lib.mkForce "eza -alF";
+    "ll"= lib.mkForce "eza -al --classify=always";
     "tree"="eza --tree";
     "eza"= lib.mkForce "eza --time-style long-iso --git";
     "less"="bat --paging=always --color=always";
