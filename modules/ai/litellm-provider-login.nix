@@ -8,7 +8,7 @@
 let
   tokenDirEnvVarName = "${lib.toUpper providerName}_TOKEN_DIR";
 
-  litellmPython = pkgs.python3.withPackages (ps: [
+  litellmPython = pkgs.stable.python3.withPackages (ps: [
     ps.litellm
   ] ++ ps.litellm.optional-dependencies.proxy);
 
