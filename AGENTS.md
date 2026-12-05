@@ -40,7 +40,7 @@ platform/
   wsl/default.nix       # plus wsl/alacritty/alacritty.toml and wsl/batch/*.bat
 modules/
   ai/                    # the largest subsystem — see §3
-  cli-tools/  connection/  core/  misc/  networks/  security/  task/
+  cli-tools/  cloud/  connection/  core/  misc/  networks/  security/  task/
   desktop/               # i3, labwc, icewm, jwm, alacritty, chromium, bing-wallpaper, _wip/
   documentation/         # textlint presets (en, ja)
   editor/                # the VS Code profile is here (21K default.nix)
@@ -201,6 +201,19 @@ aliases, `batch/init-*.bat`); keep those comments and `FIXME`s intact.
 my.home.platform = { type = "wsl"; };
 imports = [ (inputs.home-manager-base.nixosModules.${system}.myHomePlatform.wsl) ];
 ```
+
+### Cloud providers (`modules/cloud/`)
+
+Mirror of `nixos-base`'s `cloud/`: index-only `default.nix`, one directory per provider.
+`modules/cloud/oci/` is the **client** half of OCI Bastion and pairs with
+`my.system.cloud.oci.bastion` on the target instance. Two facts to keep:
+
+- Use `programs.ssh.settings.<pattern>`, never `programs.ssh.matchBlocks`. matchBlocks is a
+deprecated alias and emits a warning; each entry is also a DAG entry whose directives live under
+`data`, which is what assertions have to read.
+- Options are written with a leading `+` (`HostKeyAlgorithms = "+ssh-rsa";`) so they append to the
+client-wide policy from `modules/connection` instead of replacing it. A bare value would silently
+weaken every host.
 
 ## 5. Tests
 
