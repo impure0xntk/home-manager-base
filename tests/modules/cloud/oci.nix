@@ -1,4 +1,4 @@
-# Client half of cloud/oci: what lands in ~/.ssh/config.
+# Client half of cloud/oci: what lands in ~/.ssh/config plus the two CLI wrappers.
 #
 # Worth pinning:
 #
@@ -10,11 +10,16 @@
 #   the narrower client-wide policy and silently leave ssh-rsa banned.
 # - The leading `+` matters: it appends to the client-wide list instead of
 #   replacing it, so every other host keeps the modern policy.
+# - `oci` takes no --config-file flag: either the wrapper exports
+#   OCI_CLI_CONFIG_FILE or the CLI reads ~/.oci/config and quietly ignores the
+#   generated one. Same for the proxy, whose OCI_BIN must point at that wrapper
+#   rather than letting PATH resolve an unwrapped `oci`.
 
 { config, lib, ... }:
 
 let
   cfg = config.programs.ssh;
+  oci = config.my.home.cloud.oci;
   # `settings` is a DAG: each block is an entry whose OpenSSH directives live
   # under `data`, so assertions read there.
   block = cfg.settings."host.bastion.*.oci.oraclecloud.com" or { };
@@ -31,6 +36,8 @@ let
     );
   bastionIndex = indexOf "Host host.bastion.*.oci.oraclecloud.com";
   starIndex = indexOf "Host *";
+  hasOciCliInPath = lib.lists.any (p: oci.oci-cli.finalPackage == p) config.home.packages;
+  hasProxyInPath = lib.lists.any (p: oci.oci-bastion-proxy.finalPackage == p) config.home.packages;
 in
 {
   config = {
@@ -60,6 +67,14 @@ in
       {
         assertion = bastionIndex >= 0 && (starIndex < 0 || bastionIndex < starIndex);
         message = "The Bastion block must precede `Host *`, which ssh_config resolves first.";
+      }
+      {
+        assertion = hasOciCliInPath && hasProxyInPath;
+        message = "Enabling this module must put both wrapped CLIs in home.packages.";
+      }
+      {
+        assertion = oci.oci-cli.finalPackage.meta.mainProgram or null == "oci";
+        message = "The wrapper must keep the `oci` command name, otherwise the proxy's OCI_BIN points at nothing.";
       }
     ];
   };

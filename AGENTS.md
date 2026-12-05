@@ -214,6 +214,13 @@ deprecated alias and emits a warning; each entry is also a DAG entry whose direc
 - Options are written with a leading `+` (`HostKeyAlgorithms = "+ssh-rsa";`) so they append to the
 client-wide policy from `modules/connection` instead of replacing it. A bare value would silently
 weaken every host.
+- The module also owns the two CLI wrappers, exposed as `oci-cli.finalPackage` and
+  `oci-bastion-proxy.finalPackage`, configurable through `oci-cli.package`,
+  `oci-cli.configFile` and `oci-bastion-proxy.package`. The CLI has no flag for its config file,
+  so pointing it at one means rebuilding a wrapper that exports `OCI_CLI_CONFIG_FILE`; the proxy
+  wrapper must then carry `OCI_BIN` pointing at that same wrapper, or it resolves an unwrapped
+  `oci` from PATH and loses the config anyway. Consumers set the options and read `finalPackage`,
+  they never call `writeShellApplication` themselves.
 
 ## 5. Tests
 
