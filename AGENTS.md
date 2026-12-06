@@ -47,7 +47,7 @@ modules/
   environments/  keyring/  secrets-store/
   ide/                   # vscode (extensions), vscode-remote, vscode-wsl, jetbrains-remote
   languages/             # java, python, nix, shell, sql, markdown (each with a ruff.toml etc.)
-  mcp/                   # hub.nix (mcp-remote-group-* scripts)
+  mcp/                   # hub.nix (mcp-remote-group-* stdio bridges + mcpfs mounts mcpfs-mount-*)
   platform-config/       # my.home.platform.type / .settings — see §5
   shell/  shell-prompt/  terminal-emulator/  vcs/
   _wip/                  # abandoned work; do not import from here
@@ -145,8 +145,14 @@ Key facts a coding agent must not get wrong:
   `features.check_updates = false` and `display.auto_server_reload = false` are all required, and
   a stale `builds/` tree has to be removed once by hand.
 - **`mcp/` is a module, not an overlay**, because `mcp-server-nix` writes JSON at build time and
-  cannot be evaluated as a Home Manager module. `hub.nix` generates
-  `mcp-remote-group-<server>` wrapper scripts from `pkgs.my.mcp-server-remote`.
+  cannot be evaluated as a Home Manager module. `hub.nix` generates two script families from
+  `my.home.mcp.hub.client.servers` when the client is enabled: `mcp-remote-group-<server>`
+  (stdio bridges onto `pkgs.my.mcp-compressor`, spawned by agent MCP settings) and
+  `mcpfs-mount-<server>` (mounts that bridge through `pkgs.my.mcpfs` over `stdio://` + `--command`,
+  so the same group appears as `tools/`, `resources/` and `skills/` files; group selection via
+  `MCPFS_GROUP`, mountpoint argument defaults to `$XDG_RUNTIME_DIR/mcpfs/<server>`). Mounting
+  needs `/dev/fuse` + `fusermount3` (the `mcpfs` package wraps both into PATH); NixOS hosts must
+  enable FUSE for it, and the WSL/container environments this repo also targets have neither.
 - **VS Code settings must be a flat nix attrset.** `ai/default.nix` uses
   `lib.my.flatten "_flattenIgnore" { … }` so that dotted keys become nested JSON, and marks keys
   that must stay literal with `_flattenIgnore = true;` (the `chat.mcp.discovery.enabled` block).
