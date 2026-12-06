@@ -164,7 +164,6 @@ in
     my.home.ai.harness.codingAgentTools = lib.mkDefault {
       ctx = {
         package = config.my.home.ai.harness.memory.package;
-        prompt = config.my.home.ai.harness.memory.prompt;
         mcpServer = lib.optionalAttrs config.my.home.ai.harness.memory.mcp.enable {
           enabled = true;
           command = lib.getExe config.my.home.ai.harness.memory.package;
@@ -173,5 +172,6 @@ in
         };
       };
     };
+    my.home.ai.harness.agentsMdExtraText.ctx = lib.mkDefault config.my.home.ai.harness.memory.prompt;
   };
 }

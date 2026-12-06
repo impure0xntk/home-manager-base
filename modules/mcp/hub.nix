@@ -48,7 +48,7 @@ let
   # than a concrete `primary_get_tool_schema`: a backend name an agent cannot
   # call is worse than no name at all.
   hubPrompt = ''
-    ## MCP tools behind mcp-compressor
+    ### MCP tools behind mcp-compressor
 
     - Tool schemas are compressed by `mcp-compressor`: before calling an MCP
       tool for the first time in a session, call its `get_tool_schema` wrapper
@@ -100,6 +100,6 @@ in
     # that `prompts/default.nix` builds and every agent installs) so an
     # agent told to use a hub tool via `mcp-remote-group-*` loads its schema
     # through `get_tool_schema` before the first real call.
-    my.home.ai.harness.agentsMdExtraText = [ hubPrompt ];
+    my.home.ai.harness.agentsMdExtraText.mcpHub = lib.mkDefault hubPrompt;
   };
 }

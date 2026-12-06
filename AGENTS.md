@@ -101,9 +101,10 @@ Key facts a coding agent must not get wrong:
   ignores until `git gtr trust`.
 - **Prompt fragments are the single source of truth for tool docs.** `harness/prompts/default.nix`
   builds the deployed `~/.config/ai/AGENTS.md` by concatenating `harness/prompts/AGENTS.md` with
-  every `harness.tools.<name>.prompt`. Adding a tool means adding both the tool entry in
-  `tools/default.nix` **and** its `.md` fragment — otherwise the user-level AGENTS.md silently goes
-  stale.
+  every `harness.agentsMdExtraText.<name>` entry. Adding a tool means adding its `codingAgentTools`
+  entry **and** an `agentsMdExtraText.<name>` contribution in the same module — otherwise the
+  user-level AGENTS.md silently goes stale. Setting `agentsMdExtraText.<name> = "";` drops only
+  that fragment; the tool itself is removed with `lib.attrWithout` on `codingAgentTools`.
   never the transport that carries them. `harness/mcp.nix` multiplexes every registered backend behind
   one `mcp-compressor` process, so the tools an agent actually sees are
   `<backend>_get_tool_schema` / `<backend>_invoke_tool` — but naming that in a prompt couples the

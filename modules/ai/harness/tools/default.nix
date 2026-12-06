@@ -51,23 +51,22 @@ in
     mkOption {
       description = ''
         Tools exposed as standalone commands and to coding agents (codex, junie, goose, etc.).
-        Each tool defines a package, environment variables, and a prompt fragment.
+        Each tool defines a package and environment variables.
 
-        No tool is enabled by default: `harness/tools/rtk.nix`,
-        `harness/tools/codegraph.nix` and `harness/memory/default.nix` contribute
-        the rtk, codegraph and ctx defaults respectively through `mkDefault`, so
-        every entry can be removed, replaced or extended from a machine config.
+        Prompt fragments for AGENTS.md are NOT declared here: a module that
+        contributes a tool also contributes its fragment to
+        `harness.agentsMdExtraText.<tool>` (see `rtk.nix`, `codegraph.nix`
+        and `harness/memory/default.nix`), so the prompt and the tool it
+        describes cannot drift apart. To drop a prompt, set
+        `agentsMdExtraText.<tool> = "";` — the fragment is skipped, the
+        tool stays installed. Dropping the tool itself is still
+        `lib.attrWithout` on this set.
       '';
       type = attrsOf (submodule {
         options = {
           package = mkOption {
             type = package;
             description = "The Nix package to provide for this tool.";
-          };
-          prompt = mkOption {
-            type = nullOr str;
-            default = null;
-            description = "Prompt fragment to include in AGENTS.md for agents.";
           };
           mcpServer = mkOption {
             type = nullOr (import ../mcp-server-type.nix { inherit lib; });

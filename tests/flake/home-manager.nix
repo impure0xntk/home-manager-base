@@ -25,6 +25,7 @@
     (import ./../modules/ai/main-agent.nix)
     (import ./../modules/ai/harness-mcp-filters.nix)
     (import ./../modules/ai/harness-mcp-hub-prompt.nix)
+    (import ./../modules/ai/harness-agentsmd-extra.nix)
     (import ./../modules/ai/harness-rtk-filters.nix)
     (import ./../modules/ai/harness-sandbox.nix)
     (import ./../modules/ai/jetbrains-central.nix)
