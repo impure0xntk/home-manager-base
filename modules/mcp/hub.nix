@@ -14,10 +14,19 @@ let
 
   # stdio bridge to one hub group: this is the MCP server the agents spawn, and
   # the program mcpfs drives when it mounts the same group as files.
+  # The group name lands in a URL path, so percent-encode it: a raw space
+  # splits the URL into a second backend argument, which mcp-compressor
+  # rejects with "streamable HTTP backend URLs do not accept command arguments".
+  # The default is "global": the hub has no "input group" tool group, so
+  # that default only ever produced a clear config error; callers that pass
+  # an explicit group (agent MCP settings, MCPFS_GROUP) are unaffected.
+  defaultGroup = "global";
   mcpRemoteGroupScript = server:
     pkgs.writeShellScriptBin "mcp-remote-group-${server.name}" ''
+      group="''${1:-${defaultGroup}}"
+      encoded=$(printf %s "$group" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/#/%23/g' -e 's/?/%3F/g')
       ${pkgs.my.mcp-compressor}/bin/mcp-compressor --compression medium -- \
-        http://${server.host}:${builtins.toString server.port}/v0/groups/''${1:-input group}/mcp \
+        http://${server.host}:${builtins.toString server.port}/v0/groups/$encoded/mcp \
         -H "Authorization:Bearer dummy"
     '';
 
@@ -25,7 +34,7 @@ let
 
   # Mount the stdio bridge above through mcpfs, so the group's tools, resources
   # and skills are plain files under <mountpoint>/<server>/. The group defaults
-  # to "input group" as in the bridge; override with MCPFS_GROUP.
+  # to "${defaultGroup}" as in the bridge (which URL-encodes it); override with MCPFS_GROUP.
   mcpfsMountScript = server:
     pkgs.writeShellScriptBin "mcpfs-mount-${server.name}" ''
       set -eu
@@ -35,7 +44,7 @@ let
       exec ${lib.getExe' pkgs.my.mcpfs "mcpfs-fusefs"} mount "$mountpoint" \
         --server ${lib.escapeShellArg server.name} stdio:// \
         --command ${mcpRemoteGroupScript server}/bin/mcp-remote-group-${server.name} \
-        "''${MCPFS_GROUP:-input group}"
+        "''${MCPFS_GROUP:-${defaultGroup}}"
     '';
 
   mcpfs-mount-scripts = map mcpfsMountScript cfg.hub.client.servers;
