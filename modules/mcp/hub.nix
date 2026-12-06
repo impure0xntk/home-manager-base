@@ -39,6 +39,25 @@ let
     '';
 
   mcpfs-mount-scripts = map mcpfsMountScript cfg.hub.client.servers;
+
+  # The prompt the harness appends to `harness.agentsMd`, gated on this hub
+  # being enabled. The stdio bridges above are `mcp-compressor` processes, so
+  # a hub tool's arguments are not resident in the prompt: without this the
+  # agent guesses them and burns a round trip on the error. The wrapper names
+  # are per group, so the prompt names the `get_tool_schema` pattern rather
+  # than a concrete `primary_get_tool_schema`: a backend name an agent cannot
+  # call is worse than no name at all.
+  hubPrompt = ''
+    ## MCP tools behind mcp-compressor
+
+    - Tool schemas are compressed by `mcp-compressor`: before calling an MCP
+      tool for the first time in a session, call its `get_tool_schema` wrapper
+      first (the `<backend>_get_tool_schema` tool exposed for that backend, or
+      `get_tool_schema` when there is only one) to load its arguments, then
+      call the tool itself through the matching `invoke_tool` wrapper.
+    - Do not guess an MCP tool's arguments from its name alone; the schema
+      call is what tells you the parameter names and types.
+  '';
 in
 {
   options.my.home.mcp.hub.client = {
@@ -76,5 +95,11 @@ in
   config = lib.mkIf config.my.home.mcp.hub.client.enable {
     # For CLI
     home.packages = mcp-remote-group-scripts ++ mcpfs-mount-scripts;
+
+    # Appended to the harness prompt (the default `harness.agentsMd` source
+    # that `prompts/default.nix` builds and every agent installs) so an
+    # agent told to use a hub tool via `mcp-remote-group-*` loads its schema
+    # through `get_tool_schema` before the first real call.
+    my.home.ai.harness.agentsMdExtraText = [ hubPrompt ];
   };
 }

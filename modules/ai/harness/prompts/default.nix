@@ -9,6 +9,7 @@ let
   defaultPrompts = { };
   defaultAgentsMd = pkgs.writeText "AGENTS.md" (
     (builtins.readFile ./AGENTS.md)
+    + lib.concatStringsSep "\n" cfg.harness.agentsMdExtraText
     + (lib.optionalString (cfg.harness.codingAgentTools != { }) ''
       ## Coding Agent Tools
 
@@ -68,6 +69,21 @@ in
         default = {
           source = defaultAgentsMd;
         };
+      };
+
+      # Sibling modules (currently `mcp/hub.nix`) contribute prompt fragments
+      # for a tool surface the default agentsMd cannot describe on its own,
+      # e.g. "call get_tool_schema first" for a surface reached only through
+      # `mcp-compressor`. Declared as a separate option rather than folding
+      # into `agentsMd.text` because a machine config that sets `agentsMd`
+      # wholesale would otherwise silently drop the fragment. `listOf str` so
+      # several modules can each contribute one fragment and have the module
+      # system concatenate the lists instead of raising a conflicting
+      # definition error a `str` option would hit.
+      agentsMdExtraText = mkOption {
+        type = listOf str;
+        default = [ ];
+        description = "Extra prompt fragments appended after the base AGENTS.md in the default agentsMd.";
       };
     };
 
