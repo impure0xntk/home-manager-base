@@ -259,6 +259,14 @@ let
     };
     command.acceptSharedBinaryCannotRuntimeDeny = coreutilsCommands;
   }
+  // lib.optionalAttrs config.my.home.mcp.hub.client.enable {
+    # mcpfs (mcpfs-mount-*) mounts hub groups over FUSE, so the sandbox must
+    # expose /dev/fuse whenever a hub client is configured.
+    devices = {
+      mode = "minimal";
+      allow = [ "/dev/fuse" ];
+    };
+  }
   // settingsForNetwork;
 
   mergedProfiles = lib.my.deepMerge defaultProfiles cfg.harness.sandbox.profiles;
