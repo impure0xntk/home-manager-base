@@ -19,6 +19,14 @@
 # which tools exist without resident schemas. Missing mount, empty answer:
 # stdout stays empty and the session is unaffected.
 #
+# tooling-check is the PostToolUse counterpart: language modules declare
+# syntax/diagnostics/formatter lanes under my.home.languages.<lang>.tooling
+# (types in modules/languages/tooling.nix, declarations in each language
+# module), and this module only projects the enabled ones into a registry
+# JSON the runner reads. A syntax failure blocks the edit flow; diagnostics
+# and format checks are reported without blocking; only range formatters
+# (Java) rewrite, and only the edited lines. See TOOLING-DESIGN.md.
+#
 # The scripts under hooks/ are packaged here so both agent modules point at a
 # single store path. `writeShellApplication` prepends its runtimeInputs to an
 # inherited PATH, so anything a script shells out to has to be declared there:
@@ -26,8 +34,35 @@
 # environment works in a login shell and drops the prompt or the tool input in
 # a hook process, which is the only shape a hook is ever run in.
 
-{ lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
+let
+  # Every language under my.home.languages contributes its declared
+  # tooling (null while disabled or undeclared); the per-language
+  # `tooling` options themselves are generated in
+  # modules/languages/tooling.nix, so a new language needs no edit here.
+  languageToolings = lib.filterAttrs (_: v: v != null) (
+    lib.mapAttrs (_: v: if v == null then null else lib.filterAttrs (n: v: v != null) v) (
+      lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages
+    )
+  );
+  toolingRegistry = pkgs.writeText "tooling-registry.json" (
+    builtins.toJSON { languages = languageToolings; }
+  );
+  toolingCheckScript = pkgs.writeText "tooling-check.py" (
+    builtins.readFile ./hooks/tooling-check.py
+  );
+  toolingCheck = pkgs.writeShellApplication {
+    name = "tooling-check";
+    text = ''
+      exec ${lib.getExe pkgs.python3} ${toolingCheckScript} ${toolingRegistry} "$@"
+    '';
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.git
+    ];
+  };
+in
 {
   options.my.home.ai.harness.hooks = {
     retrievalRedirect = {
@@ -124,6 +159,25 @@
           and writes the translated prompt back to standard output. This hook can be
           used to automatically translate prompts before they are submitted for
           processing.
+        '';
+      };
+    };
+
+    toolingCheck = {
+      package = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = toolingCheck;
+        defaultText = lib.literalExpression ''pkgs.writeShellApplication { name = "tooling-check"; ... }'';
+        description = ''
+          PostToolUse hook that verifies the just-edited file with the
+          enabled languages' declared tools: a parse-only syntax check
+          (deterministic block `decision` on failure), diagnostics
+          (reported on stderr, never blocking) and a formatter lane
+          (range rewrite for Java, diff-only check for the rest). The
+          registry projects my.home.languages.<lang>.tooling from the
+          enabled language modules; a missing tool, timeout or exception
+          skips that lane, and the exit code is always 0.
         '';
       };
     };

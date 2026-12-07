@@ -36,6 +36,13 @@ in
     };
   };
   config = lib.mkIf cfg.enable {
+    my.home.languages.sql.tooling = {
+      extensions = [ ".sql" ];
+      diagnostics = [
+        { command = [ "${lib.getExe pkgs.unstable.sqruff}" "lint" "{file}" ]; }
+      ];
+    };
+
     my.home.editors = {
       lspConfig = {
         sqls.cmd = [ "${lib.getExe pkgs.unstable.sqls}" ];

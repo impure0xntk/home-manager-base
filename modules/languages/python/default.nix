@@ -33,6 +33,19 @@ in
   };
 
   config = mkIf cfg.enable {
+    my.home.languages.python.tooling = {
+      extensions = [ ".py" ];
+      syntax.command = [ "${lib.getExe pkgs.python3}" "-m" "py_compile" "{file}" ];
+      diagnostics = [
+        { command = [ "${lib.getExe pkgs.unstable.ruff}" "check" "{file}" ]; }
+      ];
+      formatter = {
+        command = [ "${lib.getExe pkgs.unstable.ruff}" "format" "--check" "{file}" ];
+        scope = "checkOnly";
+        rewrite = "checkOnly";
+      };
+    };
+
     my.home.editors = {
       lspConfig = {
         ty.cmd = [ "${lib.getExe pkgs.unstable.ty}" "server" ];

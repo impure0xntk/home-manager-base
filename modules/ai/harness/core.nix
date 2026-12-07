@@ -104,6 +104,29 @@ in
                       ];
                     }
                   ];
+              PostToolUse = [
+                {
+                  hooks = [
+                    {
+                      type = "command";
+                      command = lib.getExe config.my.home.ai.harness.hooks.toolingCheck.package;
+                      timeout = 60;
+                    }
+                  ];
+                }
+              ];
+              AfterFileEdit = [
+                {
+                  matcher = "\\.(nix|py|sh|bash|inc|java|md|markdown|sql)$";
+                  hooks = [
+                    {
+                      type = "command";
+                      command = lib.getExe config.my.home.ai.harness.hooks.toolingCheck.package;
+                      timeout = 60;
+                    }
+                  ];
+                }
+              ];
               Stop = [
                 {
                   hooks = [

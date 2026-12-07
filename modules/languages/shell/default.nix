@@ -18,6 +18,19 @@ in
   options.my.home.languages.shell.enable =
     lib.mkEnableOption "Whether to enable shell language support.";
   config = lib.mkIf cfg.enable {
+    my.home.languages.shell.tooling = {
+      extensions = [ ".sh" ".bash" ".inc" ];
+      syntax.command = [ "${lib.getExe pkgs.bash}" "-n" "{file}" ];
+      diagnostics = [
+        { command = [ "${lib.getExe pkgs.unstable.shellcheck}" "{file}" ]; }
+      ];
+      formatter = {
+        command = [ "${lib.getExe pkgs.unstable.shfmt}" "-d" "{file}" ];
+        scope = "checkOnly";
+        rewrite = "checkOnly";
+      };
+    };
+
     my.home.editors = {
       lspConfig = {
         bashls = {

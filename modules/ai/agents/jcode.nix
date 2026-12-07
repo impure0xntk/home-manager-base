@@ -178,6 +178,10 @@ let
         "${lib.getExe jcodePreToolTransform} ${harness.codingAgentTools.rtk.package}/bin/rtk ${lib.getExe harness.hooks.retrievalRedirect.package}"
       ];
       pre_tool_transform_timeout_ms = 2000;
+      post_tool_feedback = [
+        "${lib.getExe harness.hooks.toolingCheck.package}"
+      ];
+      post_tool_feedback_timeout_ms = 60000;
     };
   };
 

@@ -193,6 +193,14 @@ let
       }
     ]);
 
+  postToolHooks = lib.optionals harness.enable [
+    {
+      type = "command";
+      command = lib.getExe harness.hooks.toolingCheck.package;
+      timeout = 60;
+    }
+  ];
+
   generatedHookSettings = {
     hooks =
       (lib.optionalAttrs (sessionStartHooks != [ ]) {
@@ -205,6 +213,9 @@ let
             hooks = preToolHooks;
           }
         ];
+      })
+      // (lib.optionalAttrs (postToolHooks != [ ]) {
+        PostToolUse = [ { hooks = postToolHooks; } ];
       });
   };
 

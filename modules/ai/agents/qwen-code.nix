@@ -163,6 +163,17 @@ let
         ];
       }
     ];
+    PostToolUse = [
+      {
+        hooks = [
+          {
+            type = "command";
+            command = lib.getExe harness.hooks.toolingCheck.package;
+            timeout = 60;
+          }
+        ];
+      }
+    ];
   };
 
   # ── Merge built-in + extra abstract sub-agent profiles ───────────────

@@ -116,6 +116,24 @@ in {
   options.my.home.languages.java.enable = lib.mkEnableOption "Java development environment";
 
   config = lib.mkIf cfg.enable {
+    my.home.languages.java.tooling = {
+      extensions = [ ".java" ];
+      # No parse-only lane: javac needs a build. PMD diagnostics plus the
+      # range formatter below cover the post-edit lane; a compile gate
+      # would be a separate Stop-gate concern.
+      diagnostics = [
+        {
+          command = [ "${lib.getExe pmd}" "check" "--file" "{file}" "--rulesets" "category/java/bestpractices.xml" "--format" "text" ];
+          severity = "error";
+        }
+      ];
+      formatter = {
+        command = [ "${lib.getExe config.programs.java.package}" "-jar" "${open-java-format}" "--lines" "{start}:{end}" "-" ];
+        scope = "range";
+        rewrite = "rewrite";
+      };
+    };
+
     home.packages = (
         [ maven mvnd pmd ] # Development
         # ++ [netbeans] # Swing GUI development

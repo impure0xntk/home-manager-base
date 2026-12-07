@@ -116,6 +116,17 @@ let
         ];
       }
     ];
+    PostToolUse = [
+      {
+        hooks = [
+          {
+            type = "command";
+            command = lib.getExe harness.hooks.toolingCheck.package;
+            timeout = 60;
+          }
+        ];
+      }
+    ];
   };
 
   # stdio MCP servers shared through the harness tool registry. Junie's

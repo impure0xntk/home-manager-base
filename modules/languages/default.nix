@@ -1,4 +1,4 @@
 attrs@{config, pkgs, lib, ...}:
 {
-  imports = (lib.my.listDirs {path = ./.;});
+  imports = [ ./tooling.nix ] ++ (lib.my.listDirs {path = ./.; excludeDirPaths=[./tooling.nix];});
 }

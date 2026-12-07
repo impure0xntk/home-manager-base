@@ -40,6 +40,19 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    my.home.languages.nix.tooling = {
+      extensions = [ ".nix" ];
+      syntax.command = [ "${lib.getExe pkgs.nix}" "instantiate" "--parse" "{file}" ];
+      diagnostics = [
+        { command = [ "${lib.getExe statix}" "check" "{file}" ]; }
+      ];
+      formatter = {
+        command = [ "${lib.getExe pkgs.nixfmt}" "--check" "{file}" ];
+        scope = "checkOnly";
+        rewrite = "checkOnly";
+      };
+    };
+
     my.home.editors = {
       lspConfig = {
         nixd = {

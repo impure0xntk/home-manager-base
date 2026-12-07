@@ -25,6 +25,13 @@ in
     };
   };
   config = lib.mkIf cfg.enable {
+    my.home.languages.markdown.tooling = {
+      extensions = [ ".md" ".markdown" ];
+      diagnostics = [
+        { command = [ "${lib.getExe pkgs.unstable.rumdl}" "check" "--config" "${rumdlConfigPath}" "{file}" ]; }
+      ];
+    };
+
     my.home.editors.lspConfig = {
       marksman.cmd = [ "${lib.getExe pkgs.unstable.marksman}" "server" ];
       markdown_oxide.cmd = [ "${lib.getExe pkgs.unstable.markdown-oxide}" "server" ];
