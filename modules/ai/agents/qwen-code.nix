@@ -45,7 +45,8 @@ let
     runtimeEnv = {
       QWEN_HOME = qwenHome;
       ${placeholderApiKeyEnv} = "placeholder";
-    } // cfg."qwen-code".environmentVariables;
+    }
+    // cfg."qwen-code".environmentVariables;
     text = ''
       exec ${pkgs.qwen-code}/bin/qwen "$@"
     '';
@@ -60,34 +61,48 @@ let
   # a built-in protocol, so the indirection buys nothing here. A model is
   # identified by (protocol, id, baseUrl), so two providers may reuse an id
   # at different baseUrls.
-  qwenModels = lib.concatMap
-    (provider: map (model: {
+  qwenModels = lib.concatMap (
+    provider:
+    map (model: {
       id = model.model;
       wireApi = "chat-completions";
       baseUrl = "${provider.url}/v1";
       # `api-key-env` defaults to null rather than being absent, so `or` would
       # not fall back to the placeholder here.
       envKey = if provider.api-key-env != null then provider.api-key-env else placeholderApiKeyEnv;
-    }) provider.models)
-    cfg.providers;
+    }) provider.models
+  ) cfg.providers;
 
   # stdio MCP servers shared through harness tool registry.
   # qwen reads them from `mcpServers` in ~/.qwen/settings.json, and its
   # `timeout` is milliseconds where the registry keeps seconds.
   # https://qwenlm.github.io/qwen-code-docs/users/features/mcp/
-  defaultMcpServers = lib.mapAttrs
-    (name: mcp: {
+  defaultMcpServers = lib.mapAttrs (
+    name: mcp:
+    {
       command = mcp.command;
       args = mcp.args;
       timeout = mcp.timeout * 1000;
-    } // lib.optionalAttrs (mcp.env != { }) {
+    }
+    // lib.optionalAttrs (mcp.env != { }) {
       inherit (mcp) env;
-    })
-    harness.mcpServers;
+    }
+  ) harness.mcpServers;
 
   # qwen speaks the Claude hook dialect in settings.json, so the same three
   # events codex and goose wire up are wired up here, with qwen's tool names.
   # https://qwenlm.github.io/qwen-code-docs/users/features/hooks/
+  # The mcpfs tool list joins SessionStart under the same condition the
+  # mount service exists; qwen ignores plugin hooks/, so it needs its own.
+  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
+  mcpfsCommand =
+    if mcpfsEnabled then
+      "${harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
+        lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
+      }"
+    else
+      "";
+
   harnessHooks = {
     SessionStart = [
       {
@@ -96,6 +111,17 @@ let
             type = "command";
             command = "${harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet";
             timeout = 30;
+          }
+        ];
+      }
+    ]
+    ++ lib.optionals mcpfsEnabled [
+      {
+        hooks = [
+          {
+            type = "command";
+            command = mcpfsCommand;
+            timeout = config.my.home.mcp.mcpfs.waitSeconds + 30;
           }
         ];
       }
@@ -143,33 +169,42 @@ let
   allProfiles = cfg.subagents.profiles // cfg.subagents.extraProfiles;
 
   sandboxToApprovalMode =
-    sandbox: if sandbox == "read-only" then "plan" else if sandbox == "workspace-write" then "auto-edit" else "yolo";
+    sandbox:
+    if sandbox == "read-only" then
+      "plan"
+    else if sandbox == "workspace-write" then
+      "auto-edit"
+    else
+      "yolo";
 
   sandboxToTools =
     sandbox:
-    if sandbox == "read-only" then [
-      "read_file"
-      "grep_search"
-      "glob"
-      "list_directory"
-      "web_search"
-      "web_fetch"
-      "lsp"
-    ]
-    else if sandbox == "workspace-write" then [
-      "read_file"
-      "grep_search"
-      "glob"
-      "list_directory"
-      "web_search"
-      "web_fetch"
-      "lsp"
-      "run_shell_command"
-      "edit"
-      "write_file"
-    ]
+    if sandbox == "read-only" then
+      [
+        "read_file"
+        "grep_search"
+        "glob"
+        "list_directory"
+        "web_search"
+        "web_fetch"
+        "lsp"
+      ]
+    else if sandbox == "workspace-write" then
+      [
+        "read_file"
+        "grep_search"
+        "glob"
+        "list_directory"
+        "web_search"
+        "web_fetch"
+        "lsp"
+        "run_shell_command"
+        "edit"
+        "write_file"
+      ]
     # danger-full-access: omit tools field -> all tools
-    else null;
+    else
+      null;
 
   escapeYamlString = value: lib.replaceStrings [ "\\" "\"" "\n" ] [ "\\\\" "\\\"" "\\n" ] value;
 
@@ -181,8 +216,14 @@ let
     let
       resolvedModel = searchModelByRole profile.model_role;
       tools = sandboxToTools profile.sandbox_mode;
-      toolsLine = if tools != null then "tools: [${lib.concatMapStringsSep ", " (tool: "\"${tool}\"") tools}]" else "";
-      modelLine = lib.optionalString (resolvedModel != null) "model: \"${escapeYamlString resolvedModel.model}\"";
+      toolsLine =
+        if tools != null then
+          "tools: [${lib.concatMapStringsSep ", " (tool: "\"${tool}\"") tools}]"
+        else
+          "";
+      modelLine = lib.optionalString (
+        resolvedModel != null
+      ) "model: \"${escapeYamlString resolvedModel.model}\"";
     in
     lib.nameValuePair "qwen/agents/${name}.md" {
       text = ''
@@ -259,12 +300,14 @@ in
           # Qwen reads QWEN.md and AGENTS.md from $QWEN_HOME as global context
           # files, so the harness document is installed under the name the
           # agent already looks for.
-          "qwen/AGENTS.md".source = harness.agentsMd.source or (pkgs.writeText "AGENTS.md" harness.agentsMd.text);
+          "qwen/AGENTS.md".source =
+            harness.agentsMd.source or (pkgs.writeText "AGENTS.md" harness.agentsMd.text);
           "qwen/skills" = {
             source = config.lib.file.mkOutOfStoreSymlink harness.skillsDir;
             force = true;
           };
-        })
+        }
+      )
     ];
 
     programs = {

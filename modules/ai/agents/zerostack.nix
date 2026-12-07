@@ -40,7 +40,8 @@ let
   reviewModel = searchModelByRole "review";
   workerModel = searchModelByRole "worker";
 
-  apiKeyEnvOf = provider:
+  apiKeyEnvOf =
+    provider:
     let
       name = provider.api-key-env;
     in
@@ -50,19 +51,19 @@ let
   # Shared provider URLs carry only the origin, so append the `/v1` API prefix.
   zerostackProviders = lib.mapAttrs' (
     name: provider:
-      let
-        apiKeyEnv = apiKeyEnvOf provider;
-      in
-      lib.nameValuePair name (
-        {
-          provider_type = "openai";
-          base_url = "${lib.removeSuffix "/" provider.url}/v1";
-          api_style = "completions";
-        }
-        // lib.optionalAttrs (apiKeyEnv != null) {
-          api_key_env = apiKeyEnv;
-        }
-      )
+    let
+      apiKeyEnv = apiKeyEnvOf provider;
+    in
+    lib.nameValuePair name (
+      {
+        provider_type = "openai";
+        base_url = "${lib.removeSuffix "/" provider.url}/v1";
+        api_style = "completions";
+      }
+      // lib.optionalAttrs (apiKeyEnv != null) {
+        api_key_env = apiKeyEnv;
+      }
+    )
   ) (lib.listToAttrs (map (provider: lib.nameValuePair provider.name provider) cfg.providers));
 
   roleModels = lib.filterAttrs (_: model: model != null) {
@@ -78,93 +79,107 @@ let
     model = model.model;
   }) roleModels;
 
-  subagentModel =
-    if workerModel != null then "worker"
-    else null;
+  subagentModel = if workerModel != null then "worker" else null;
 
   # CONFIG.md documents advisor.model but not an advisor provider field. Only
   # configure it automatically when the chat and review models share a provider.
   advisorModel =
-    if chatModel != null && reviewModel != null && chatModel.provider == reviewModel.provider
-    then reviewModel
-    else null;
+    if chatModel != null && reviewModel != null && chatModel.provider == reviewModel.provider then
+      reviewModel
+    else
+      null;
 
   baseMcpServers = lib.mapAttrs (
     _: mcp:
-      {
-        command = mcp.command;
-        args = mcp.args;
-        connect_timeout_secs = 10;
-        tool_timeout_secs = mcp.timeout;
-        connect_retries = 1;
-      }
-      // lib.optionalAttrs (mcp.env != { }) {
-        env = mcp.env;
-      }
+    {
+      command = mcp.command;
+      args = mcp.args;
+      connect_timeout_secs = 10;
+      tool_timeout_secs = mcp.timeout;
+      connect_retries = 1;
+    }
+    // lib.optionalAttrs (mcp.env != { }) {
+      env = mcp.env;
+    }
   ) (lib.filterAttrs (_: mcp: mcp.enabled) harness.mcpServers);
 
   zerostackMcpServers = baseMcpServers // cfg.zerostack.extraMcpServers;
   configureMcpServers = harness.enable || cfg.zerostack.extraMcpServers != { };
 
-  settings = lib.my.deepMerge
-    (
-      {
-        default_prompt = "code";
-        default_permission_mode = "yolo"; # Use `fence` together
-        compact_enabled = true;
-        show_reasoning = false;
-        show_tool_details = false; # Default: 3
-        deny_repeated_reads = true;
-        # mouse_capture = false; # Use terminal emulator. Default: true.
-        "auto-update-prompts" = false;
-        "auto-update-themes" = false;
-        "enable-exa-mcp" = false;
+  settings = lib.my.deepMerge (
+    {
+      default_prompt = "code";
+      default_permission_mode = "yolo"; # Use `fence` together
+      compact_enabled = true;
+      show_reasoning = false;
+      show_tool_details = false; # Default: 3
+      deny_repeated_reads = true;
+      # mouse_capture = false; # Use terminal emulator. Default: true.
+      "auto-update-prompts" = false;
+      "auto-update-themes" = false;
+      "enable-exa-mcp" = false;
+    }
+    // lib.optionalAttrs (chatModel != null) {
+      provider = chatModel.provider;
+      model = chatModel.model;
+    }
+    // lib.optionalAttrs (zerostackProviders != { }) {
+      custom_providers = zerostackProviders;
+    }
+    // lib.optionalAttrs (quickModels != { }) {
+      quick_models = quickModels;
+    }
+    // lib.optionalAttrs (subagentModel != null) {
+      subagent_model = subagentModel;
+    }
+    // lib.optionalAttrs (advisorModel != null) {
+      advisor = {
+        enabled = true;
+        model = advisorModel.model;
+      };
+    }
+    // lib.optionalAttrs configureMcpServers {
+      mcp_servers = zerostackMcpServers;
+    }
+    // lib.optionalAttrs (chatModel != null) {
+      prompt_to_model = {
+        code = "chat";
       }
-      // lib.optionalAttrs (chatModel != null) {
-        provider = chatModel.provider;
-        model = chatModel.model;
-      }
-      // lib.optionalAttrs (zerostackProviders != { }) {
-        custom_providers = zerostackProviders;
-      }
-      // lib.optionalAttrs (quickModels != { }) {
-        quick_models = quickModels;
-      }
-      // lib.optionalAttrs (subagentModel != null) {
-        subagent_model = subagentModel;
-      }
-      // lib.optionalAttrs (advisorModel != null) {
-        advisor = {
-          enabled = true;
-          model = advisorModel.model;
-        };
-      }
-      // lib.optionalAttrs configureMcpServers {
-        mcp_servers = zerostackMcpServers;
-      }
-      // lib.optionalAttrs (chatModel != null) {
-        prompt_to_model = {
-          code = "chat";
-        }
-        // lib.optionalAttrs (reviewModel != null) {
-          review = "review";
-        };
-      } // lib.optionalAttrs harness.enable {
-        rtk = {
-          enabled = true;
-          path = lib.getExe harness.codingAgentTools.rtk.package;
-        };
-      }
-    ) cfg.zerostack.extraSettings;
+      // lib.optionalAttrs (reviewModel != null) {
+        review = "review";
+      };
+    }
+    // lib.optionalAttrs harness.enable {
+      rtk = {
+        enabled = true;
+        path = lib.getExe harness.codingAgentTools.rtk.package;
+      };
+    }
+  ) cfg.zerostack.extraSettings;
 
   # Zerostack calls SessionStart hooks synchronously and therefore waits them on startup.
-  sessionStartHooks = lib.optionals harness.enable [
-    #   {
-    #     type = "command";
-    #     command = "${harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet";
-    #     timeout = 60;
-    #   }
-  ];
+  # Only the mcpfs tool list is wired: its script self-limits the wait and
+  # stays silent without a mount, so it can join even though zerostack
+  # blocks on every hook. The refresh-index entry stays commented out --
+  # a sync scan on startup is exactly what zerostack avoids.
+  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
+  sessionStartHooks =
+    (lib.optionals harness.enable [
+      #   {
+      #     type = "command";
+      #     command = "${harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet";
+      #     timeout = 60;
+      #   }
+    ])
+    ++ lib.optionals (harness.enable && mcpfsEnabled) [
+      {
+        type = "command";
+        command = "${harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
+          lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
+        }";
+        timeout = config.my.home.mcp.mcpfs.waitSeconds + 30;
+      }
+    ];
 
   preToolHooks =
     (lib.optionals harness.enable [
@@ -202,8 +217,18 @@ let
     #
     # Ignore old.cargoBuildFeatures that includes "acp" "memory" etc: https://github.com/gi-dellav/zerostack/blob/3eda478ac8ef8205bc016e8e4d9f0b930c93f885/nix/package/zerostack.nix#L32
     cargoBuildFeatures = lib.unique (
-      ["mcp" "subagents" "status-signals" "logging"]
-      ++ [ "multithread" "hooks" "advisor" "rtk" ]
+      [
+        "mcp"
+        "subagents"
+        "status-signals"
+        "logging"
+      ]
+      ++ [
+        "multithread"
+        "hooks"
+        "advisor"
+        "rtk"
+      ]
     );
   });
 
@@ -212,7 +237,8 @@ let
     runtimeInputs = [ zerostackPkg ];
     runtimeEnv = {
       ZS_CONFIG_DIR = "${config.xdg.configHome}/zerostack";
-    } // cfg.zerostack.environmentVariables;
+    }
+    // cfg.zerostack.environmentVariables;
     text = ''
       # Preserve a supplied key; use a placeholder for providers that do not need auth.
       OPENAI_API_KEY="''${OPENAI_API_KEY:-dummy}"
@@ -261,14 +287,15 @@ in
         "zerostack/config.toml.orig".source = lib.my.toToml settings;
       }
       (lib.optionalAttrs hooksEnabled {
-        "zerostack/settings.json".source = pkgs.writeText "zerostack-settings.json" (builtins.toJSON hookSettings);
+        "zerostack/settings.json".source = pkgs.writeText "zerostack-settings.json" (
+          builtins.toJSON hookSettings
+        );
       })
     ];
     home.activation.installZerostackConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       rm -f "${config.xdg.configHome}/zerostack/config.toml"
       install -m 644 -D "${config.xdg.configHome}/zerostack/config.toml.orig" "${config.xdg.configHome}/zerostack/config.toml"
     '';
-
 
     # Nothing indexes this history without ctx itself, hence the second gate on
     # `memory.enable`.

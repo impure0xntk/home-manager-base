@@ -19,7 +19,15 @@ let
     in
     {
       host = lib.removePrefix "${scheme}://" separated.schemaAndHost;
-      port = if separated.port != "" then lib.toInt separated.port else if scheme == "https" then 443 else if scheme == "http" then 80 else null;
+      port =
+        if separated.port != "" then
+          lib.toInt separated.port
+        else if scheme == "https" then
+          443
+        else if scheme == "http" then
+          80
+        else
+          null;
     };
 
   providerEndpoints = map (provider: parseProviderUrl provider.url) (cfg.providers or [ ]);
@@ -30,22 +38,25 @@ let
       "localhost"
       "[::1]"
       "::1"
-    ] || lib.hasPrefix "127." host;
+    ]
+    || lib.hasPrefix "127." host;
 
-  remoteHosts = lib.unique (lib.filter (host: !(isLoopbackHost host)) (map (endpoint: endpoint.host) providerEndpoints));
+  remoteHosts = lib.unique (
+    lib.filter (host: !(isLoopbackHost host)) (map (endpoint: endpoint.host) providerEndpoints)
+  );
 
   localPorts =
     let
-      ports = map (endpoint: endpoint.port) (builtins.filter (endpoint: isLoopbackHost endpoint.host) providerEndpoints);
+      ports = map (endpoint: endpoint.port) (
+        builtins.filter (endpoint: isLoopbackHost endpoint.host) providerEndpoints
+      );
     in
     lib.unique (lib.filter (port: port != null) ports);
 
   # A provider URL with neither an explicit port nor a scheme to default it
   # from leaves nothing for the loopback bridge to forward, so the agent could
   # never reach it.
-  localProvidersWithoutPort = map (
-    provider: provider.name
-  ) (
+  localProvidersWithoutPort = map (provider: provider.name) (
     builtins.filter (
       provider:
       let
@@ -63,15 +74,19 @@ let
   # of repeating a hostname that a profile edit can drift away from.
   mcpHubEndpoints =
     if config.my.home.mcp.hub.client.enable then
-      map (
-        server: {
-          inherit (server) host port;
-        }
-      ) config.my.home.mcp.hub.client.servers
+      map (server: {
+        inherit (server) host port;
+      }) config.my.home.mcp.hub.client.servers
     else
       [ ];
-  mcpHubHosts = lib.unique (lib.filter (host: !(isLoopbackHost host)) (map (endpoint: endpoint.host) mcpHubEndpoints));
-  mcpHubPorts = lib.unique (map (endpoint: endpoint.port) (builtins.filter (endpoint: isLoopbackHost endpoint.host) mcpHubEndpoints));
+  mcpHubHosts = lib.unique (
+    lib.filter (host: !(isLoopbackHost host)) (map (endpoint: endpoint.host) mcpHubEndpoints)
+  );
+  mcpHubPorts = lib.unique (
+    map (endpoint: endpoint.port) (
+      builtins.filter (endpoint: isLoopbackHost endpoint.host) mcpHubEndpoints
+    )
+  );
 
   settingsForNetwork =
     let
@@ -95,15 +110,20 @@ let
   templates =
     let
       # jsonc to json
-      toPureJsonFile = name: file: pkgs.runCommand "${name}-clean-json" { nativeBuildInputs = [ pkgs.gnused ]; } ''
-        sed -E 's|^[[:space:]]*//.*||g; s|//.*||g' ${file} > $out
-      '';
+      toPureJsonFile =
+        name: file:
+        pkgs.runCommand "${name}-clean-json" { nativeBuildInputs = [ pkgs.gnused ]; } ''
+          sed -E 's|^[[:space:]]*//.*||g; s|//.*||g' ${file} > $out
+        '';
       toSettingsFromDrv = name: drv: builtins.fromJSON (builtins.readFile (toPureJsonFile name drv));
-    in {
-      gitReadOnly = toSettingsFromDrv "git-readonly" (pkgs.fetchurl {
-        url = "https://raw.githubusercontent.com/fencesandbox/fence/refs/tags/v0.1.67/internal/templates/git-readonly.json";
-        hash = "sha256-CggaCxO6Du65zLvJH+3y3KS3I8aNTrjI4soFd95RIkk=";
-      });
+    in
+    {
+      gitReadOnly = toSettingsFromDrv "git-readonly" (
+        pkgs.fetchurl {
+          url = "https://raw.githubusercontent.com/fencesandbox/fence/refs/tags/v0.1.67/internal/templates/git-readonly.json";
+          hash = "sha256-CggaCxO6Du65zLvJH+3y3KS3I8aNTrjI4soFd95RIkk=";
+        }
+      );
     };
   defaultProfiles =
     let
@@ -176,7 +196,8 @@ let
         "nix-env -p /nix/var/nix/profiles/system"
         "nix-env --profile /nix/var/nix/profiles/system"
       ];
-    in {
+    in
+    {
       yolo = {
         settings = {
           extends = "code-relaxed"; # https://github.com/fencesandbox/fence/blob/main/internal/templates/code.json
@@ -184,7 +205,8 @@ let
         };
       };
 
-      fence = { # fence.json is the `fence` command default settings
+      fence = {
+        # fence.json is the `fence` command default settings
         settings = {
           extends = "code-strict";
           command = {
@@ -201,73 +223,92 @@ let
   # keeps the deny rule preflight-only instead of masking the shared binary.
   # Both variants ship because PATH inside the sandbox may pick either one.
   coreutilsCommands = lib.unique (
-    lib.concatMap
-      (pkg: builtins.attrNames (builtins.readDir "${pkg}/bin"))
-      [ pkgs.coreutils-full ]
+    lib.concatMap (pkg: builtins.attrNames (builtins.readDir "${pkg}/bin")) [ pkgs.coreutils-full ]
   );
 
   # Baseline every profile gets: the Nix-provided binaries must stay readable
   # and runnable inside the sandbox, the state directories the agents and tools
   # write must stay writable, and the AI providers plus MCP hub servers the
   # harness is configured with must stay reachable.
-  settingsForNixEnv = let
-    fs = [ # https://github.com/nolabs-ai/nono/blob/e1f84a33bdfecad82490285ea65058fdabe2028a/crates/nono-cli/data/policy.json#L560
-      "~/.nix-profile"
-      "~/.local/state/nix/profile"
-      "~/.local/state/nix/profiles"
-      "~/.nix-defexpr"
-      "~/.local/state/nix/defexpr"
-      "/run/current-system/sw"
-      "/etc/profiles/per-user"
-      "/nix/var/nix/profiles"
-      "/nix/store"
-    ];
-    # Each enabled agent and tool keeps state outside the working directory, so
-    # a profile allowing only the workspace leaves those on a read-only bind and
-    # the agent fails with EROFS on its first write. Derived from the switches
-    # that install them rather than hardcoded, so disabling one removes its
-    # directory.
-    #
-    # Absolute paths only: a literal `~` resolves against fence's own sandbox
-    # home, not the user's, and a bare relative name against the working
-    # directory, so either form allows nothing useful.
-    stateRoots = let
-      tools = cfg.harness.codingAgentTools or { };
+  settingsForNixEnv =
+    let
+      # Mount root owned by modules/mcp/mcpfs.nix (`mountRoot` option);
+      # gated on the same switches so disabling the service removes
+      # the allowance with it. It lives under the XDG data home, not
+      # /tmp: fence over-mounts /tmp with a private tmpfs and would hide
+      # a host FUSE mount there (verified: /tmp/mcpfs was invisible).
+      mcpfsMountEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
+      mountRoot = config.my.home.mcp.mcpfs.mountRoot;
+      fs = [
+        # https://github.com/nolabs-ai/nono/blob/e1f84a33bdfecad82490285ea65058fdabe2028a/crates/nono-cli/data/policy.json#L560
+        "~/.nix-profile"
+        "~/.local/state/nix/profile"
+        "~/.local/state/nix/profiles"
+        "~/.nix-defexpr"
+        "~/.local/state/nix/defexpr"
+        "/run/current-system/sw"
+        "/etc/profiles/per-user"
+        "/nix/var/nix/profiles"
+        "/nix/store"
+      ];
+      # Each enabled agent and tool keeps state outside the working directory, so
+      # a profile allowing only the workspace leaves those on a read-only bind and
+      # the agent fails with EROFS on its first write. Derived from the switches
+      # that install them rather than hardcoded, so disabling one removes its
+      # directory.
+      #
+      # Absolute paths only: a literal `~` resolves against fence's own sandbox
+      # home, not the user's, and a bare relative name against the working
+      # directory, so either form allows nothing useful.
+      stateRoots =
+        let
+          tools = cfg.harness.codingAgentTools or { };
+        in
+        lib.unique (
+          lib.optionals (cfg.jcode.enable or false) [
+            "${config.xdg.configHome}/jcode"
+            "${config.xdg.cacheHome}/jcode"
+          ]
+          ++ lib.optionals (cfg.codex.enable or false) [ "${config.xdg.configHome}/codex" ]
+          ++ lib.optionals (cfg.goose.enable or false) [ "${config.xdg.configHome}/goose" ]
+          ++ lib.optionals (cfg.qwen-code.enable or false) [ "${config.xdg.configHome}/qwen" ]
+          ++ lib.optionals (cfg.copilot-cli.enable or false) [ "${config.xdg.configHome}/copilot" ]
+          ++ lib.optionals (cfg.junie.enable or false) [ "${config.xdg.dataHome}/junie" ]
+          ++ lib.optionals ((tools.ctx.mcpServer or null) != null) [
+            "${config.xdg.dataHome}/ctx"
+            "${config.xdg.stateHome}/ctx"
+          ]
+          ++ lib.optionals ((tools.rtk.package or null) != null) [ "${config.xdg.dataHome}/rtk" ]
+        );
     in
-      lib.unique (
-        lib.optionals (cfg.jcode.enable or false) [
-          "${config.xdg.configHome}/jcode"
-          "${config.xdg.cacheHome}/jcode"
-        ]
-        ++ lib.optionals (cfg.codex.enable or false) [ "${config.xdg.configHome}/codex" ]
-        ++ lib.optionals (cfg.goose.enable or false) [ "${config.xdg.configHome}/goose" ]
-        ++ lib.optionals (cfg.qwen-code.enable or false) [ "${config.xdg.configHome}/qwen" ]
-        ++ lib.optionals (cfg.copilot-cli.enable or false) [ "${config.xdg.configHome}/copilot" ]
-        ++ lib.optionals (cfg.junie.enable or false) [ "${config.xdg.dataHome}/junie" ]
-        ++ lib.optionals ((tools.ctx.mcpServer or null) != null) [
-          "${config.xdg.dataHome}/ctx"
-          "${config.xdg.stateHome}/ctx"
-        ]
-        ++ lib.optionals ((tools.rtk.package or null) != null) [ "${config.xdg.dataHome}/rtk" ]
-      );
-  in {
-    "$schema" = "https://raw.githubusercontent.com/fencesandbox/fence/main/docs/schema/fence.schema.json";
-    filesystem = {
-      allowRead = fs;
-      allowExecute = fs;
-      allowWrite = stateRoots;
-    };
-    command.acceptSharedBinaryCannotRuntimeDeny = coreutilsCommands;
-  }
-  // lib.optionalAttrs config.my.home.mcp.hub.client.enable {
-    # mcpfs (mcpfs-mount-*) mounts hub groups over FUSE, so the sandbox must
-    # expose /dev/fuse whenever a hub client is configured.
-    devices = {
-      mode = "minimal";
-      allow = [ "/dev/fuse" ];
-    };
-  }
-  // settingsForNetwork;
+    {
+      "$schema" =
+        "https://raw.githubusercontent.com/fencesandbox/fence/main/docs/schema/fence.schema.json";
+      filesystem = {
+        # The mount root joins here, not as a later `//` override: fence
+        # templates (code-strict via extends) set their own allowExecute,
+        # and a shallow `//` merge replaces the inherited list wholesale.
+        # `fs` merged through deepMerge keeps both the store paths and
+        # the mount root.
+        allowRead = fs ++ lib.optionals mcpfsMountEnabled [ mountRoot ];
+        allowExecute = fs ++ lib.optionals mcpfsMountEnabled [ mountRoot ];
+        allowWrite = stateRoots;
+      };
+      command.acceptSharedBinaryCannotRuntimeDeny = coreutilsCommands;
+    }
+    // lib.optionalAttrs config.my.home.mcp.hub.client.enable {
+      # mcpfs (mcpfs-mount-*) mounts hub groups over FUSE, so the sandbox must
+      # expose /dev/fuse whenever a hub client is configured. The mount itself
+      # is made host-side by the mcpfs user service (an in-sandbox mount
+      # cannot work: NoNewPrivs neutralises setuid fusermount3); read and
+      # execute on the mount root come from `fs` above (deep-merged), never
+      # from a `//` override here, which would replace the template's lists.
+      devices = {
+        mode = "minimal";
+        allow = [ "/dev/fuse" ];
+      };
+    }
+    // settingsForNetwork;
 
   mergedProfiles = lib.my.deepMerge defaultProfiles cfg.harness.sandbox.profiles;
 
@@ -288,41 +329,44 @@ let
   };
 in
 {
-  options.my.home.ai.harness.sandbox = with lib; with lib.types; {
-    enable = mkEnableOption "Whether to enable the AI harness sandbox";
-    profiles = mkOption {
-      type = attrsOf (submodule {
-        options = {
-          settings = mkOption {
-            type = attrs;
-            description = ''
-              Settings for the sandbox profile, merged with the settings every
-              profile needs: the schema URL, read and execute access to
-              `/nix/store`, write access to the state directories the enabled
-              agents and harness tools keep, and network access to the providers
-              in `my.home.ai.providers` plus the servers in
-              `my.home.mcp.hub.client.servers`. Rendered as JSON for Fence, see
-              https://github.com/fencesandbox/fence/blob/main/docs/configuration.md
+  options.my.home.ai.harness.sandbox =
+    with lib;
+    with lib.types;
+    {
+      enable = mkEnableOption "Whether to enable the AI harness sandbox";
+      profiles = mkOption {
+        type = attrsOf (submodule {
+          options = {
+            settings = mkOption {
+              type = attrs;
+              description = ''
+                Settings for the sandbox profile, merged with the settings every
+                profile needs: the schema URL, read and execute access to
+                `/nix/store`, write access to the state directories the enabled
+                agents and harness tools keep, and network access to the providers
+                in `my.home.ai.providers` plus the servers in
+                `my.home.mcp.hub.client.servers`. Rendered as JSON for Fence, see
+                https://github.com/fencesandbox/fence/blob/main/docs/configuration.md
 
-              Each profile also gets a `fence-<name>` shell alias running
-              `fence --settings <configHome>/fence/<name>.json`, so the profile can
-              be started without typing the path.
-            '';
+                Each profile also gets a `fence-<name>` shell alias running
+                `fence --settings <configHome>/fence/<name>.json`, so the profile can
+                be started without typing the path.
+              '';
+            };
           };
-        };
-      });
-      default = {};
-      description = ''
-        Fence sandbox profiles. Each profile is written to
-        `fence/<name>.json`, and the single profile with `default = true` is
-        copied to `fence/fence.json`, the config Fence loads when it finds no
-        project-local config. Without one, `fence/fence.json` is not written.
+        });
+        default = { };
+        description = ''
+          Fence sandbox profiles. Each profile is written to
+          `fence/<name>.json`, and the single profile with `default = true` is
+          copied to `fence/fence.json`, the config Fence loads when it finds no
+          project-local config. Without one, `fence/fence.json` is not written.
 
-        One `fence-<name>` alias is added per profile, so `fence-default` starts
-        Fence with that profile's settings file.
-      '';
+          One `fence-<name>` alias is added per profile, so `fence-default` starts
+          Fence with that profile's settings file.
+        '';
+      };
     };
-  };
   config = lib.mkIf (cfg.harness.enable && cfg.harness.sandbox.enable) {
     home.packages = with pkgs; [
       # fence

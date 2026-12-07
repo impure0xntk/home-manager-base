@@ -7,6 +7,6 @@
 {
   imports = [
     ./hub.nix
+    ./mcpfs.nix
   ];
 }
-

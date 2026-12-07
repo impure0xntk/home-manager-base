@@ -12,6 +12,13 @@
 # only where the index already governs the working directory the session was
 # started in.
 #
+# mcpfs-tools is the other SessionStart hook: it reads the already-mounted
+# mcpfs tree (a host-side systemd user service owns the mount, see
+# modules/mcp/mcpfs.nix) and prints the one-line tool list buried in
+# server_get_tool_schema's --help DESCRIPTION, so a session starts knowing
+# which tools exist without resident schemas. Missing mount, empty answer:
+# stdout stays empty and the session is unaffected.
+#
 # The scripts under hooks/ are packaged here so both agent modules point at a
 # single store path. `writeShellApplication` prepends its runtimeInputs to an
 # inherited PATH, so anything a script shells out to has to be declared there:
@@ -117,6 +124,32 @@
           and writes the translated prompt back to standard output. This hook can be
           used to automatically translate prompts before they are submitted for
           processing.
+        '';
+      };
+    };
+
+    mcpfsTools = {
+      package = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = pkgs.writeShellApplication {
+          name = "mcpfs-tools";
+          text = lib.removePrefix "#!/usr/bin/env bash\n" (builtins.readFile ./hooks/mcpfs-tools.sh);
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gawk
+            pkgs.gnugrep
+          ];
+        };
+        defaultText = lib.literalExpression ''pkgs.writeShellApplication { name = "mcpfs-tools"; ... }'';
+        description = ''
+          SessionStart hook that prints the one-line MCP tool list of each
+          already-mounted mcpfs hub group, taken from
+          `server_get_tool_schema --help` under the mount root. Arguments are
+          `<mount-root> <wait-seconds> <server>...`. A missing or slow mount
+          yields empty stdout, so the hook never stalls or fails a session.
+          The mount itself is owned by the systemd user service in
+          `modules/mcp/mcpfs.nix`, never by this hook.
         '';
       };
     };

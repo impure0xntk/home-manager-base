@@ -48,25 +48,25 @@ let
       ../patches/jcode/system-prompt.patch
     ];
     # By default, enable "pdf" and "bedrock": https://github.com/1jehuang/jcode/blob/master/Cargo.toml
-    cargoBuildFeatures = lib.unique [];
+    cargoBuildFeatures = lib.unique [ ];
   });
 
   jcode = pkgs.writeShellApplication {
     name = "jcode";
     runtimeInputs = [ jcodePkg ];
-    runtimeEnv =
-      {
-        JCODE_HOME = "${config.xdg.configHome}/jcode";
-        JCODE_NO_TELEMETRY = 1;
-        JCODE_NO_AUTO_UPDATE = 1;
-      }
-      // cfg.jcode.environmentVariables;
+    runtimeEnv = {
+      JCODE_HOME = "${config.xdg.configHome}/jcode";
+      JCODE_NO_TELEMETRY = 1;
+      JCODE_NO_AUTO_UPDATE = 1;
+    }
+    // cfg.jcode.environmentVariables;
     text = ''
       exec ${lib.getExe jcodePkg} "$@"
     '';
   };
 
-  defaultModelOf = provider:
+  defaultModelOf =
+    provider:
     let
       byRole = builtins.filter (model: builtins.elem "chat" model.roles) provider.models;
     in
@@ -77,7 +77,8 @@ let
     else
       null;
 
-  apiKeyEnvOf = provider:
+  apiKeyEnvOf =
+    provider:
     let
       name = provider.api-key-env;
     in
@@ -112,17 +113,22 @@ let
     )
   ) (lib.listToAttrs (map (provider: lib.nameValuePair provider.name provider) cfg.providers));
 
-  jcodeMcpServers = (lib.mapAttrs (
-    name: mcp: {
-      inherit (mcp) command args env enabled;
+  jcodeMcpServers =
+    (lib.mapAttrs (name: mcp: {
+      inherit (mcp)
+        command
+        args
+        env
+        enabled
+        ;
       # The registry holds a single `mcp-compressor` process, a stateless
       # multiplexer, so every session can share one instance of it.
       shared = true;
       # Already in seconds here, where qwen has to convert the same registry
       # value to milliseconds.
       timeout_secs = mcp.timeout;
-    }
-  ) harness.mcpServers) // cfg.jcode.extraMcpServers;
+    }) harness.mcpServers)
+    // cfg.jcode.extraMcpServers;
 
   jcodePreTool = pkgs.writeShellApplication {
     name = "jcode-pre-tool";
@@ -130,7 +136,9 @@ let
       pkgs.jq
       pkgs.coreutils
     ];
-    text = lib.removePrefix "#!/usr/bin/env bash\n" (builtins.readFile ../harness/hooks/jcode-pre-tool.sh);
+    text = lib.removePrefix "#!/usr/bin/env bash\n" (
+      builtins.readFile ../harness/hooks/jcode-pre-tool.sh
+    );
   };
 
   jcodePreToolTransform = pkgs.writeShellApplication {
@@ -139,20 +147,32 @@ let
       pkgs.jq
       pkgs.coreutils
     ];
-    text =
-      lib.removePrefix "#!/usr/bin/env bash\n"
-        (builtins.readFile ../harness/hooks/jcode-pre-tool-transform.sh);
+    text = lib.removePrefix "#!/usr/bin/env bash\n" (
+      builtins.readFile ../harness/hooks/jcode-pre-tool-transform.sh
+    );
   };
+
+  # The mcpfs tool-list hook, spliced into session_start under the same
+  # condition the mount service exists (hub on, mcpfs on). Empty when
+  # either is off; the script itself also stays silent without a mount.
+  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
+  mcpfsCommand =
+    if mcpfsEnabled then
+      "${harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
+        lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
+      }"
+    else
+      "";
 
   harnessHooks = lib.optionalAttrs harness.enable {
     hooks = {
       session_start = [
         "${harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet"
+      ]
+      ++ lib.optionals mcpfsEnabled [ mcpfsCommand ];
+      pre_tool = lib.optionals (harness.sandbox.enable) [
+        "${lib.getExe jcodePreTool} ${lib.getExe harness.hooks.fenceAudit.package}"
       ];
-      pre_tool =
-        lib.optionals (harness.sandbox.enable) [
-          "${lib.getExe jcodePreTool} ${lib.getExe harness.hooks.fenceAudit.package}"
-        ];
       pre_tool_timeout_ms = 10000;
       pre_tool_transform = [
         "${lib.getExe jcodePreToolTransform} ${harness.codingAgentTools.rtk.package}/bin/rtk ${lib.getExe harness.hooks.retrievalRedirect.package}"
@@ -202,21 +222,25 @@ let
 
   generateSwarm = cfg.subagents.enable && builtins.elem "jcode" cfg.subagents.targets;
   allSubagentProfiles = cfg.subagents.profiles // cfg.subagents.extraProfiles;
-  swarmWorkerProfiles = lib.filterAttrs (
-    _: profile: searchModelByRole profile.model_role != null
-  ) (lib.optionalAttrs generateSwarm allSubagentProfiles);
+  swarmWorkerProfiles = lib.filterAttrs (_: profile: searchModelByRole profile.model_role != null) (
+    lib.optionalAttrs generateSwarm allSubagentProfiles
+  );
 
   swarmProfile =
-    swarmWorkerProfiles.worker or (if builtins.length (builtins.attrNames swarmWorkerProfiles) == 1
-      then builtins.head (builtins.attrValues swarmWorkerProfiles)
-      else null);
+    swarmWorkerProfiles.worker or (
+      if builtins.length (builtins.attrNames swarmWorkerProfiles) == 1 then
+        builtins.head (builtins.attrValues swarmWorkerProfiles)
+      else
+        null
+    );
 
   swarmSettings =
     (lib.optionalAttrs (swarmProfile != null) {
       swarm_model = (searchModelByRole swarmProfile.model_role).model;
       swarm_effort = swarmProfile.reasoning_effort;
       swarm_spawn_mode = "inline"; # visible, that spawns with tmux does not work on tmux
-    }) // cfg.jcode.swarm;
+    })
+    // cfg.jcode.swarm;
 
   swarmPrompt = lib.optionalAttrs generateSwarm ''
     # Sub-agent roles
@@ -224,79 +248,75 @@ let
     These are the worker roles available in this repo. Name one in the `label`
     of a `swarm spawn` call so the coordinator can route by role.
 
-    ${lib.concatStringsSep "\n" (lib.mapAttrsToList (
-      name: profile: "## ${name}\n\n${profile.instructions}"
-    ) allSubagentProfiles)}
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (name: profile: "## ${name}\n\n${profile.instructions}") allSubagentProfiles
+    )}
   '';
 
-  settings = lib.my.deepMerge
-    (lib.my.deepMerge
-      (lib.my.deepMerge {
-        tools = toolsSettings;
-        features.check_updates = false;
-        display.auto_server_reload = false;
+  settings = lib.my.deepMerge (lib.my.deepMerge (lib.my.deepMerge
+    {
+      tools = toolsSettings;
+      features.check_updates = false;
+      display.auto_server_reload = false;
 
-        display.show_thinking = false;
-        display.reasoning_display = "current";
-        display.latex.rendering = "unicode";
+      display.show_thinking = false;
+      display.reasoning_display = "current";
+      display.latex.rendering = "unicode";
 
+      # Upstream defaults this true: it emits an unsolicited "KV cache
+      # miss" line per call.
+      features.kv_cache_miss_notices = false;
 
-        # Upstream defaults this true: it emits an unsolicited "KV cache
-        # miss" line per call.
-        features.kv_cache_miss_notices = false;
+      features.swarm = true;
 
-        features.swarm = true;
+      # `reviewModel` is the whole model record (`provider` / `url` / `model`
+      # / `roles`). `[autoreview].model` is `Option<String>`, so emitting the
+      # record makes TOML type-check the table as a map and fail -- and one
+      # bad key rejects the whole `config.toml`, which silently falls jcode
+      # back to built-in defaults. Hence `.model`, as every other agent module
+      # does with `searchModelByRole`.
+      autoreview = lib.optionalAttrs (reviewModel != null) {
+        enabled = true;
+        model = reviewModel.model;
+      };
 
-        # `reviewModel` is the whole model record (`provider` / `url` / `model`
-        # / `roles`). `[autoreview].model` is `Option<String>`, so emitting the
-        # record makes TOML type-check the table as a map and fail -- and one
-        # bad key rejects the whole `config.toml`, which silently falls jcode
-        # back to built-in defaults. Hence `.model`, as every other agent module
-        # does with `searchModelByRole`.
-        autoreview = lib.optionalAttrs (reviewModel != null) {
-          enabled = true;
-          model = reviewModel.model;
-        };
-
-        # Chrome this machine's TUI does not want. Upstream hard-wires all of
-        # it; the patch adds the keys behind the upstream defaults, so this is
-        # the only place that has to be revisited on a version bump.
-        #   features.onboarding          - the telemetry notice plus the guided
-        #                                  login walkthrough, which on a machine
-        #                                  whose providers are all `auth = "none"`
-        #                                  is a startup wall, not guidance.
-        #   display.show_header          - everything above the transcript: the
-        #                                  `jcode` / `server:` / `client:` identity
-        #                                  lines with their version labels, the
-        #                                  provider + model line, and the
-        #                                  `/login to add provider` inventory with
-        #                                  one dot per unconfigured provider.
-        #   display.show_prompt_numbers  - the `1> ` turn counter on the input line.
-        #   display.show_info_widget     - the model / provider / session / token
-        #                                  / spend / git box docked in the right
-        #                                  transcript margin. This one only sets the
-        #                                  launch state: `info_widget_toggle`
-        #                                  (Alt+I) still brings it back.
-        # `keybinding_hints` is upstream, not from the patch: it silences the
-        # "learn this keybinding" nudges and the periodic status tips, which are
-        # the same class of unsolicited line.
-        features.onboarding = false;
-        display.show_header = false;
-        display.show_prompt_numbers = false;
-        display.show_info_widget = false;
-        display.keybinding_hints = false;
-        # `[provider]` holds the session defaults; `[providers.<name>]` holds the
-        # profiles they select from.
-        provider = lib.optionalAttrs (chatModel != null) {
-          default_provider = chatModel.provider;
-          default_model = chatModel.model;
-        };
-        providers = jcodeProviders;
-      }
-      (lib.optionalAttrs (swarmSettings != { }) { agents = swarmSettings; })
-    )
-    harnessHooks
-  ) cfg.jcode.extraSettings;
+      # Chrome this machine's TUI does not want. Upstream hard-wires all of
+      # it; the patch adds the keys behind the upstream defaults, so this is
+      # the only place that has to be revisited on a version bump.
+      #   features.onboarding          - the telemetry notice plus the guided
+      #                                  login walkthrough, which on a machine
+      #                                  whose providers are all `auth = "none"`
+      #                                  is a startup wall, not guidance.
+      #   display.show_header          - everything above the transcript: the
+      #                                  `jcode` / `server:` / `client:` identity
+      #                                  lines with their version labels, the
+      #                                  provider + model line, and the
+      #                                  `/login to add provider` inventory with
+      #                                  one dot per unconfigured provider.
+      #   display.show_prompt_numbers  - the `1> ` turn counter on the input line.
+      #   display.show_info_widget     - the model / provider / session / token
+      #                                  / spend / git box docked in the right
+      #                                  transcript margin. This one only sets the
+      #                                  launch state: `info_widget_toggle`
+      #                                  (Alt+I) still brings it back.
+      # `keybinding_hints` is upstream, not from the patch: it silences the
+      # "learn this keybinding" nudges and the periodic status tips, which are
+      # the same class of unsolicited line.
+      features.onboarding = false;
+      display.show_header = false;
+      display.show_prompt_numbers = false;
+      display.show_info_widget = false;
+      display.keybinding_hints = false;
+      # `[provider]` holds the session defaults; `[providers.<name>]` holds the
+      # profiles they select from.
+      provider = lib.optionalAttrs (chatModel != null) {
+        default_provider = chatModel.provider;
+        default_model = chatModel.model;
+      };
+      providers = jcodeProviders;
+    }
+    (lib.optionalAttrs (swarmSettings != { }) { agents = swarmSettings; })
+  ) harnessHooks) cfg.jcode.extraSettings;
 
   additionalPrompt = ''
     ## Jcode specific instructions
@@ -401,7 +421,7 @@ in
         };
       };
       default = { };
-      defaultText = lib.literalExpression ''{ enabled = [ ...allBaseTools... ]; }'';
+      defaultText = lib.literalExpression "{ enabled = [ ...allBaseTools... ]; }";
       description = ''
         Which built-in tools the jcode agent exposes. `enabled` empty means
         base tools are hidden entirely, which is the point: it is the switch
@@ -456,7 +476,9 @@ in
     xdg.configFile = lib.mkMerge [
       {
         "jcode/config.toml.orig".source = lib.my.toToml settings; # see home.activation
-        "jcode/mcp.json".source = pkgs.writeText "mcp.json" (builtins.toJSON { mcpServers = jcodeMcpServers; });
+        "jcode/mcp.json".source = pkgs.writeText "mcp.json" (
+          builtins.toJSON { mcpServers = jcodeMcpServers; }
+        );
         "jcode/skills" = lib.optionalAttrs harness.enable {
           source = config.lib.file.mkOutOfStoreSymlink harness.skillsDir;
           force = true;
@@ -468,7 +490,8 @@ in
           "jcode/prompt-overlay.md".source = pkgs.writeText "prompt-overlay.md" (
             (builtins.readFile harness.agentsMd.source) + additionalPrompt
           );
-        })
+        }
+      )
       (lib.optionalAttrs generateSwarm {
         "jcode/swarm-prompt.md" = {
           source = pkgs.writeText "swarm-prompt.md" swarmPrompt;

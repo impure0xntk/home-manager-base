@@ -1,4 +1,24 @@
-{ config, pkgs, lib, ... }:
+{
+  config,
+  pkgs,
+  lib,
+  ...
+}:
+let
+  # Shared SessionStart command for the mcpfs tool list, used by the
+  # plugin (codex/goose) and by the agents that wire hooks themselves.
+  # Empty when the hub or the mcpfs service is off, so every consumer
+  # can splice it in with lib.optionals without re-deriving the mount
+  # root or server list -- mcpfs.nix owns both.
+  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
+  mcpfsCommand =
+    if mcpfsEnabled then
+      "${config.my.home.ai.harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
+        lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
+      }"
+    else
+      "";
+in
 {
   options.my.home.ai.harness =
     with lib;
@@ -29,7 +49,7 @@
 
       pluginPackages = mkOption {
         type = attrsOf package;
-        default = {};
+        default = { };
         description = "Packages to install as plugins for the harness";
       };
     };
@@ -48,32 +68,52 @@
           };
           "hooks/hooks.json" = {
             hooks = {
-              SessionStart = lib.optionals (builtins.hasAttr "codegraph" config.my.home.ai.harness.codingAgentTools) [
-                { hooks = [
+              SessionStart =
+                (lib.optionals (builtins.hasAttr "codegraph" config.my.home.ai.harness.codingAgentTools) [
                   {
-                    type = "command";
-                    command = "${config.my.home.ai.harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${config.my.home.ai.harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet";
-                    timeout = 30;
+                    hooks = [
+                      {
+                        type = "command";
+                        command = "${config.my.home.ai.harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${config.my.home.ai.harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet";
+                        timeout = 30;
+                      }
+                    ];
                   }
-                ]; }
-              ];
-              UserPromptSubmit = lib.optionals (builtins.hasAttr "codegraph" config.my.home.ai.harness.codingAgentTools) [
-                { hooks = [
+                ])
+                ++ lib.optionals mcpfsEnabled [
                   {
-                    type = "command";
-                    command = "${config.my.home.ai.harness.hooks.translatePrompt.package}/bin/translate-prompt | ${config.my.home.ai.harness.codingAgentTools.codegraph.package}/bin/codegraph prompt-hook || true";
-                    timeout = 30;
+                    hooks = [
+                      {
+                        type = "command";
+                        command = mcpfsCommand;
+                        timeout = config.my.home.mcp.mcpfs.waitSeconds + 30;
+                      }
+                    ];
                   }
-                ]; }
-              ];
+                ];
+              UserPromptSubmit =
+                lib.optionals (builtins.hasAttr "codegraph" config.my.home.ai.harness.codingAgentTools)
+                  [
+                    {
+                      hooks = [
+                        {
+                          type = "command";
+                          command = "${config.my.home.ai.harness.hooks.translatePrompt.package}/bin/translate-prompt | ${config.my.home.ai.harness.codingAgentTools.codegraph.package}/bin/codegraph prompt-hook || true";
+                          timeout = 30;
+                        }
+                      ];
+                    }
+                  ];
               Stop = [
-                { hooks = [
-                  {
-                    type = "command";
-                    command = "${pkgs.libnotify}/bin/notify-send --category \"Agent\" --expire-time 10 \"Task completed.\"";
-                    timeout = 10;
-                  }
-                ]; }
+                {
+                  hooks = [
+                    {
+                      type = "command";
+                      command = "${pkgs.libnotify}/bin/notify-send --category \"Agent\" --expire-time 10 \"Task completed.\"";
+                      timeout = 10;
+                    }
+                  ];
+                }
               ];
             };
           };

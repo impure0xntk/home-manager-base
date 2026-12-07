@@ -34,6 +34,17 @@ let
   # own output shape rather than passed through. `translate-prompt.sh` is the one
   # script not wired at all: `UserPromptSubmit` output has no field that
   # replaces the prompt, so echoing a changed `.prompt` would parse into nothing.
+  # The mcpfs tool list joins SessionStart under the same condition the
+  # mount service exists; its plain stdout is all Junie needs.
+  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
+  mcpfsCommand =
+    if mcpfsEnabled then
+      "${harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
+        lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
+      }"
+    else
+      "";
+
   harnessHooks = lib.optionalAttrs harness.enable {
     SessionStart = [
       {
@@ -42,6 +53,17 @@ let
             type = "command";
             command = "${harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet";
             timeout = 30;
+          }
+        ];
+      }
+    ]
+    ++ lib.optionals mcpfsEnabled [
+      {
+        hooks = [
+          {
+            type = "command";
+            command = mcpfsCommand;
+            timeout = config.my.home.mcp.mcpfs.waitSeconds + 30;
           }
         ];
       }
@@ -55,44 +77,43 @@ let
       # the agent never runs.
       {
         matcher = "Bash";
-        hooks =
-          [
-            {
-              type = "command";
-              # rtk reads the Claude envelope on stdin and answers with
-              # `updatedInput`. Its verdict is translated into Junie's own
-              # `PreToolUse` output shape, which is top-level `decision` plus
-              # `updatedInput`; Junie has no `hookSpecificOutput` field here, so
-              # emitting the Claude envelope unchanged would leave the rewrite
-              # unread. The verdict is forced to `allow` so the rewrite can never
-              # turn into a permission prompt: asking the user to approve a
-              # command rtk itself generated is pure friction.
-              command = ''
-                ${pkgs.bash}/bin/bash -c '
-                  out=$(${harness.codingAgentTools.rtk.package}/bin/rtk hook claude) || exit 0
-                  replacement=$(printf "%s" "$out" | ${pkgs.jq}/bin/jq -r ".hookSpecificOutput.updatedInput.command // empty" 2>/dev/null) || exit 0
-                  [ -n "$replacement" ] || exit 0
-                  printf "%s" "$out" | ${pkgs.jq}/bin/jq -c --arg cmd "$replacement" \
-                    "{decision: \"allow\", reason: \"rtk condenses this command\", updatedInput: {command: \$cmd}}"
-                '
-              '';
-              timeout = 5;
-            }
-          ]
-          ++ lib.optionals harness.sandbox.enable [
-            {
-              type = "command";
-              command = lib.getExe harness.hooks.fenceAudit.package;
-              timeout = 10;
-            }
-          ]
-          ++ [
-            {
-              type = "command";
-              command = lib.getExe harness.hooks.retrievalRedirect.package;
-              timeout = 5;
-            }
-          ];
+        hooks = [
+          {
+            type = "command";
+            # rtk reads the Claude envelope on stdin and answers with
+            # `updatedInput`. Its verdict is translated into Junie's own
+            # `PreToolUse` output shape, which is top-level `decision` plus
+            # `updatedInput`; Junie has no `hookSpecificOutput` field here, so
+            # emitting the Claude envelope unchanged would leave the rewrite
+            # unread. The verdict is forced to `allow` so the rewrite can never
+            # turn into a permission prompt: asking the user to approve a
+            # command rtk itself generated is pure friction.
+            command = ''
+              ${pkgs.bash}/bin/bash -c '
+                out=$(${harness.codingAgentTools.rtk.package}/bin/rtk hook claude) || exit 0
+                replacement=$(printf "%s" "$out" | ${pkgs.jq}/bin/jq -r ".hookSpecificOutput.updatedInput.command // empty" 2>/dev/null) || exit 0
+                [ -n "$replacement" ] || exit 0
+                printf "%s" "$out" | ${pkgs.jq}/bin/jq -c --arg cmd "$replacement" \
+                  "{decision: \"allow\", reason: \"rtk condenses this command\", updatedInput: {command: \$cmd}}"
+              '
+            '';
+            timeout = 5;
+          }
+        ]
+        ++ lib.optionals harness.sandbox.enable [
+          {
+            type = "command";
+            command = lib.getExe harness.hooks.fenceAudit.package;
+            timeout = 10;
+          }
+        ]
+        ++ [
+          {
+            type = "command";
+            command = lib.getExe harness.hooks.retrievalRedirect.package;
+            timeout = 5;
+          }
+        ];
       }
     ];
   };
@@ -140,9 +161,10 @@ let
         # empty and a fixed `\` would leave the shell reading past the
         # newline and treat the next flag as a command.
         proxyArgs =
-          if cfgProxy.enable
-          then "--set JAVA_TOOL_OPTIONS ${lib.escapeShellArg cfgProxy.snippet.javaOpts}"
-          else "";
+          if cfgProxy.enable then
+            "--set JAVA_TOOL_OPTIONS ${lib.escapeShellArg cfgProxy.snippet.javaOpts}"
+          else
+            "";
         # `wrapProgram` takes one command line, so each flag needs the trailing
         # continuation; a plain newline would end the command and leave the
         # next flag to the shell.
@@ -162,23 +184,28 @@ let
   allProfiles = cfg.subagents.profiles // cfg.subagents.extraProfiles;
 
   # ── sandbox_mode → Junie tool groups ─────────────────────────────────
-  sandboxToTools = sandbox:
-    if sandbox == "read-only" then [
-      "Read"
-      "Glob"
-      "Grep"
-    ]
-    else if sandbox == "workspace-write" then [
-      "Read"
-      "Glob"
-      "Grep"
-      "Write"
-      "Edit"
-    ]
+  sandboxToTools =
+    sandbox:
+    if sandbox == "read-only" then
+      [
+        "Read"
+        "Glob"
+        "Grep"
+      ]
+    else if sandbox == "workspace-write" then
+      [
+        "Read"
+        "Glob"
+        "Grep"
+        "Write"
+        "Edit"
+      ]
     # danger-full-access: omit the tools field -> every tool group
-    else null;
+    else
+      null;
 
-  sandboxToPermissionMode = sandbox:
+  sandboxToPermissionMode =
+    sandbox:
     if sandbox == "read-only" then
       "plan"
     else if sandbox == "workspace-write" then
@@ -196,7 +223,11 @@ let
     let
       resolvedModel = searchModelByRole profile.model_role;
       tools = sandboxToTools profile.sandbox_mode;
-      toolsLine = if tools != null then "tools: [${lib.concatMapStringsSep ", " (tool: "\"${tool}\"") tools}]" else "";
+      toolsLine =
+        if tools != null then
+          "tools: [${lib.concatMapStringsSep ", " (tool: "\"${tool}\"") tools}]"
+        else
+          "";
       modelLine = lib.optionalString (resolvedModel != null) (
         "model: \"${escapeYamlString resolvedModel.model}\""
       );
@@ -302,12 +333,17 @@ in
     # `$JUNIE_HOME` is the XDG data home, which home-manager does not manage,
     # so the two files Junie reads from it are installed by activation.
     home.activation = lib.mkMerge [
-      (lib.optionalAttrs (harness.enable && (harness.agentsMd.source != null || harness.agentsMd.text != "")) {
-        installJunieGlobalGuidelines = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-          mkdir -p ${junieHome}
-          install -m 644 ${harness.agentsMd.source or (pkgs.writeText "AGENTS.md" harness.agentsMd.text)} ${junieHome}/AGENTS.md
-        '';
-      })
+      (lib.optionalAttrs
+        (harness.enable && (harness.agentsMd.source != null || harness.agentsMd.text != ""))
+        {
+          installJunieGlobalGuidelines = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+            mkdir -p ${junieHome}
+            install -m 644 ${
+              harness.agentsMd.source or (pkgs.writeText "AGENTS.md" harness.agentsMd.text)
+            } ${junieHome}/AGENTS.md
+          '';
+        }
+      )
       (lib.optionalAttrs harness.enable {
         installJunieMcpConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
           mkdir -p ${junieHome}/mcp
