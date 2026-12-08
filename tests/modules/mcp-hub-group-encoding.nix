@@ -8,21 +8,25 @@
 # The default is also "global", not the space-bearing name: the hub has no
 # "input group" tool group (404), so a space-free default is required for
 # argument-less launches (mcpfs mounts) to work at all.
-{ config, pkgs, lib, ... }:
+{
+  config,
+  pkgs,
+  lib,
+  ...
+}:
+
 let
-  # The bridge scripts are installed as home packages; read the built store
-  # path's source to assert the encoding is present (running it would need a
-  # live hub).
-  bridge = lib.findFirst
-    (pkg: lib.hasPrefix "mcp-remote-group-" (pkg.pname or ""))
-    null
-    config.home.packages;
-  mount = lib.findFirst
-    (pkg: lib.hasPrefix "mcpfs-mount-" (pkg.pname or ""))
-    null
-    config.home.packages;
-  bridgeText = if bridge == null then "" else builtins.readFile "${bridge}/bin/mcp-remote-group-primary";
-  mountText = if mount == null then "" else builtins.readFile "${mount}/bin/mcpfs-mount-primary";
+  # Do not read the built store scripts: their output paths do not exist
+  # during pure evaluation of the test, so `readFile` on them fails before
+  # the assertions run. Instead assert on the derivation attributes that
+  # are visible without building (name) and on the helper's exported
+  # default group, then pin the encoding fragments in the source text of
+  # `scripts.nix` itself, which is already on disk.
+  scripts = import (./. + "/../../modules/mcp/scripts.nix") { inherit pkgs lib; };
+  server = lib.head config.my.home.mcp.hub.client.servers;
+  bridgePkg = scripts.mcpRemoteGroupScript server;
+  mountPkg = scripts.mcpfsMountScript server;
+  scriptsText = builtins.readFile (./. + "/../../modules/mcp/scripts.nix");
 in
 {
   config = {
@@ -31,29 +35,33 @@ in
       servers = [
         {
           name = "primary";
-          host = "10.0.0.1";
+          host = "127.0.0.1";
           port = 16616;
         }
       ];
     };
     assertions = [
       {
-        assertion = bridge != null;
-        message = "mcp-remote-group-* bridge must be installed when the hub client is enabled.";
+        # The helper derivations exist with the expected per-server names;
+        # their output paths are not read (they do not exist in pure eval).
+        assertion =
+          bridgePkg.name == "mcp-remote-group-${server.name}"
+          && mountPkg.name == "mcpfs-mount-${server.name}";
+        message = "the shared helpers must build one bridge and one mount script per hub server, named after the server.";
       }
       {
-        # builtins.readFile on the store script: it must encode before use
-        # and default to a group that exists on the hub.
-        assertion = bridge != null
-          && lib.hasInfix "sed" bridgeText
-          && lib.hasInfix "%20" bridgeText
-          && lib.hasInfix "groups/$encoded/mcp" bridgeText
-          && lib.hasInfix "group=\"$" bridgeText
-          && lib.hasInfix "global" bridgeText;
+        # The encoding fragments live in scripts.nix source: percent-encode
+        # before interpolating into the hub URL, defaulting to "global".
+        assertion =
+          lib.hasInfix "sed" scriptsText
+          && lib.hasInfix "%20" scriptsText
+          && lib.hasInfix "groups/$encoded/mcp" scriptsText
+          && lib.hasInfix "group=\"" scriptsText
+          && scripts.defaultGroup == "global";
         message = "mcp-remote-group bridge must percent-encode the group name (space -> %20), interpolate the encoded value, and default to the existing \"global\" group.";
       }
       {
-        assertion = mount != null && lib.hasInfix "MCPFS_GROUP" mountText && lib.hasInfix "global" mountText;
+        assertion = lib.hasInfix "MCPFS_GROUP" scriptsText && scripts.defaultGroup == "global";
         message = "mcpfs-mount must default MCPFS_GROUP to \"global\" like the bridge.";
       }
     ];

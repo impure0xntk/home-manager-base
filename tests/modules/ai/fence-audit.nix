@@ -15,17 +15,40 @@ let
   harness = config.my.home.ai.harness;
   audit = lib.getExe harness.hooks.fenceAudit.package;
 
-  hookCommandsOf =
-    entries: lib.flatten (map (entry: map (hook: hook.command) entry.hooks) entries);
+  hookCommandsOf = entries: lib.flatten (map (entry: map (hook: hook.command) entry.hooks) entries);
 
-  codexPreToolUse = harness.plugins."nixos-reactor-harness-for-codex"."com.openai/hooks/hooks.json".hooks.PreToolUse;
+  codexPreToolUse =
+    harness.plugins."nixos-reactor-harness-for-codex"."com.openai/hooks/hooks.json".hooks.PreToolUse;
   codexHookCommands = hookCommandsOf codexPreToolUse;
 
-  rtkHookIndex = lib.elemIndexOf harness.codingAgentTools.rtk.package.outPath codexHookCommands;
-  auditHookIndex = lib.elemIndexOf audit codexHookCommands;
+  findIndex =
+    pred: list:
+    let
+      go =
+        i: xs:
+        if xs == [ ] then
+          -1
+        else if pred (builtins.head xs) then
+          i
+        else
+          go (i + 1) (builtins.tail xs);
+    in
+    go 0 list;
+  # The rtk entry is a `bash -lc '... rtk hook claude ...'` command line, not
+  # the bare rtk path, so the order check matches on the rtk store path
+  # appearing inside the command rather than on exact element equality.
+  # Strip string context first: a store path embedded in a regex/substring
+  # pattern is rejected by the evaluator.
+  stripCtx = builtins.unsafeDiscardStringContext;
+  rtkHookIndex = findIndex (
+    c: lib.hasInfix (stripCtx harness.codingAgentTools.rtk.package.outPath) (stripCtx c)
+  ) codexHookCommands;
+  auditHookIndex = findIndex (c: lib.hasInfix (stripCtx audit) (stripCtx c)) codexHookCommands;
 
   jcodeHooks = config.xdg.configFile."jcode/config.toml.orig";
-  jcodeParsed = builtins.fromTOML (builtins.unsafeDiscardStringContext (builtins.readFile jcodeHooks.source));
+  jcodeParsed = builtins.fromTOML (
+    builtins.unsafeDiscardStringContext (builtins.readFile jcodeHooks.source)
+  );
   jcodePreTool = jcodeParsed.hooks.pre_tool or [ ];
   jcodePreToolTransform = jcodeParsed.hooks.pre_tool_transform or [ ];
 
@@ -62,6 +85,6 @@ in
         assertion = !lib.any (command: lib.hasInfix "/retrieval-redirect" command) jcodePreTool;
         message = "the jcode pre_tool gate must stay the fence audit alone; adding retrieval-redirect back to it denies every raw read and grep on this machine.";
       }
-  ];
+    ];
   };
 }

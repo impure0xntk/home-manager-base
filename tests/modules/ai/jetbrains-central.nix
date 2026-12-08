@@ -6,8 +6,9 @@
 # What is worth pinning:
 #
 #   - `central proxy start` forks into the background and exits, so the unit has
-#     to be `oneshot` with `RemainAfterExit`. A `simple` unit would track a
-#     process systemd never sees and consider the service dead on start.
+#     to be `simple` with `RemainAfterExit`. An `oneshot` unit would be
+#     considered finished (and its cgroup cleaned up) as soon as the start
+#     command returns, killing the proxy it just spawned.
 #   - the port has to arrive as `WIRE_PROXY_PORT`, the only documented override
 #     upstream takes, and it belongs to the unit rather than the session.
 #   - the unit must be wired into `default.target`, otherwise enabling the option
@@ -34,12 +35,19 @@ let
   # Matched on the command tail rather than a full store path, so the assertion
   # is about which subcommand systemd runs and does not drag the package
   # derivation's context into the comparison.
-  centralBin = "${pkgs.my.jetbrains-central-cli}/bin/central";
-  runsProxyStart = service.ExecStart == "${centralBin} proxy start";
-  runsProxyStop = service.ExecStop == "${centralBin} proxy stop";
+  # home-manager renders ExecStart as a list, so compare on the suffix of
+  # each element: the unit must end with `<bin>/central proxy start|stop`,
+  # whatever prefix systemd resolves.
+  execStart = service.ExecStart or [ ];
+  execStop = service.ExecStop or [ ];
+  execStartList = if lib.isList execStart then execStart else [ execStart ];
+  execStopList = if lib.isList execStop then execStop else [ execStop ];
+  runsProxyStart = lib.any (cmd: lib.hasSuffix "/bin/central proxy start" cmd) execStartList;
+  runsProxyStop = lib.any (cmd: lib.hasSuffix "/bin/central proxy stop" cmd) execStopList;
 
-  # One element for `Type=oneshot`; systemd rejects any other arity, so a list
-  # is the shape the unit really has to check.
+  # `Type=simple` with `RemainAfterExit`: systemd tracks the start command's
+  # process, which exits immediately after forking the proxy, so
+  # RemainAfterExit is what keeps the unit (and its cgroup) alive.
   execStartPre = service.ExecStartPre or [ ];
 
   # A package's store name carries its pname, so matching on the name works
@@ -68,8 +76,8 @@ in
         message = "enabling the gateway must install the central binary; wired agents shell out to it to start the proxy.";
       }
       {
-        assertion = service.Type == "oneshot" && service.RemainAfterExit == true;
-        message = "`central proxy start` exits after forking, so the unit must be oneshot with RemainAfterExit rather than a long-running Type.";
+        assertion = service.Type == "simple" && service.RemainAfterExit == true;
+        message = "`central proxy start` exits after forking, so the unit must be simple with RemainAfterExit rather than oneshot, which would be cleaned up as soon as the start command returns.";
       }
       {
         assertion = runsProxyStart;
@@ -95,7 +103,8 @@ in
         message = "WIRE_PROXY_PORT belongs to the gateway unit, not the session environment.";
       }
       {
-        assertion = hasEnv "HTTP_PROXY" && lib.any (entry: entry == "HTTP_PROXY=http://corp.example:3128") environment;
+        assertion =
+          hasEnv "HTTP_PROXY" && lib.any (entry: entry == "HTTP_PROXY=http://corp.example:3128") environment;
         message = "extraEnv must reach the unit as systemd Environment entries.";
       }
       {

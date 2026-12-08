@@ -25,9 +25,8 @@
         providers = [{
           name = "test";
           url = "http://localhost:12345";
-          apiKey = "teststring";
+          api-key-env = "TEST_API_KEY";
           models = [{
-            name = "testmodel";
             model = "model";
             roles = ["chat" "edit"];
           }];

@@ -42,6 +42,9 @@ in
 {
   config = {
     my.home.cloud.oci.enable = true;
+    # The Bastion SSH block is gated on bastion.enable separately from the
+    # CLI wrappers, so both switches have to be on for it to be emitted.
+    my.home.cloud.oci.bastion.enable = true;
 
     assertions = [
       {

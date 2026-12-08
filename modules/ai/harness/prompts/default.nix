@@ -82,12 +82,12 @@ in
       (lib.mapAttrs' (name: prompt: {
         name = "ai/prompts/${name}";
         value = {
-          source = prompt.source or (pkgs.writeText "${name}" prompt.text);
+          source = if prompt.source != null then prompt.source else pkgs.writeText "${name}" prompt.text;
         };
       }) cfg.harness.prompts)
       (lib.optionalAttrs (cfg.harness.agentsMd.source != null || cfg.harness.agentsMd.text != "") {
         "ai/AGENTS.md" = {
-          source = cfg.harness.agentsMd.source or (pkgs.writeText "AGENTS.md" cfg.harness.agentsMd.text);
+          source = if cfg.harness.agentsMd.source != null then cfg.harness.agentsMd.source else pkgs.writeText "AGENTS.md" cfg.harness.agentsMd.text;
         };
       })
     ];

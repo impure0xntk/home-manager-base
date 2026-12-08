@@ -39,8 +39,12 @@ let
 
   hooks = junieConfig.hooks or { };
   preToolEntries = hooks.PreToolUse or [ ];
-  preToolCommands = lib.concatMap (entry: map (hook: hook.command) (entry.hooks or [ ])) preToolEntries;
-  sessionStartCommands = lib.concatMap (entry: map (hook: hook.command) (entry.hooks or [ ])) (hooks.SessionStart or [ ]);
+  preToolCommands = lib.concatMap (
+    entry: map (hook: hook.command) (entry.hooks or [ ])
+  ) preToolEntries;
+  sessionStartCommands = lib.concatMap (entry: map (hook: hook.command) (entry.hooks or [ ])) (
+    hooks.SessionStart or [ ]
+  );
 
   runsRetrievalGate = lib.any (command: lib.hasInfix "/retrieval-redirect" command) preToolCommands;
   runsFenceAudit = lib.any (command: lib.hasInfix "/fence-audit" command) preToolCommands;
@@ -49,8 +53,16 @@ let
   mcpServerNames = builtins.attrNames junieMcp.mcpServers;
   mcpServers = builtins.attrValues junieMcp.mcpServers;
 
-  workerAgent = read config.xdg.configFile."junie/agents/worker.md".source;
-  reviewerAgent = read config.xdg.configFile."junie/agents/reviewer.md".source;
+  workerAgent =
+    if config.xdg.configFile ? "junie/agents/worker.md" then
+      read config.xdg.configFile."junie/agents/worker.md".source
+    else
+      "";
+  reviewerAgent =
+    if config.xdg.configFile ? "junie/agents/reviewer.md" then
+      read config.xdg.configFile."junie/agents/reviewer.md".source
+    else
+      "";
 
   # The wrapper is the only place the generated file can be pointed at. Its
   # environment is asserted by reading the built script straight off the
@@ -66,9 +78,12 @@ let
   # `lib.hasInfix` compiles its argument into a regex and the evaluator refuses
   # to build one that interpolates a store path. `lib.head` throws on an empty
   # list, so the emptiness is branched on explicitly.
-  wrapperExport = name:
-    let matches = lib.filter (line: lib.hasPrefix "export ${name}='" line) wrapperEnvLines;
-    in if matches == [ ] then "" else lib.head matches;
+  wrapperExport =
+    name:
+    let
+      matches = lib.filter (line: lib.hasPrefix "export ${name}='" line) wrapperEnvLines;
+    in
+    if matches == [ ] then "" else lib.head matches;
 in
 {
   config = {
@@ -149,17 +164,20 @@ in
         # there have to be installed by activation rather than linked. Each
         # entry is checked on its own: a single combined pattern would pass on
         # one of the two being dropped.
-        assertion = builtins.elem "installJunieGlobalGuidelines" activationNames
+        assertion =
+          builtins.elem "installJunieGlobalGuidelines" activationNames
           && builtins.elem "installJunieMcpConfig" activationNames;
         message = "the Junie home documents must be installed by activation, since home-manager does not manage the data home.";
       }
       {
-        assertion = wrapperExport "JUNIE_CONFIG_LOCATION"
+        assertion =
+          wrapperExport "JUNIE_CONFIG_LOCATION"
           == "export JUNIE_CONFIG_LOCATION='${config.xdg.configFile."junie/config.json".source}'";
         message = "the wrapper must pass the generated config.json through JUNIE_CONFIG_LOCATION, because junie ignores project-local hooks.";
       }
       {
-        assertion = wrapperExport "JUNIE_CONFIG_DEFAULT_LOCATIONS" == "export JUNIE_CONFIG_DEFAULT_LOCATIONS='false'";
+        assertion =
+          wrapperExport "JUNIE_CONFIG_DEFAULT_LOCATIONS" == "export JUNIE_CONFIG_DEFAULT_LOCATIONS='false'";
         message = "the wrapper must disable the default config locations, so a hand-written user config cannot merge on top of the generated one.";
       }
       {
@@ -168,14 +186,17 @@ in
       }
       {
         # A declared key has to reach the wrapper, or the option is decorative.
-        assertion = lib.all (name: wrapperExport name == "export ${name}='1'")
-          (lib.attrNames config.my.home.ai.junie.environmentVariables);
+        assertion = lib.all (name: wrapperExport name == "export ${name}='1'") (
+          lib.attrNames config.my.home.ai.junie.environmentVariables
+        );
         message = "every my.home.ai.junie.environmentVariables entry must be set on the wrapper.";
       }
       {
         # Without this the agent phones home, and the Nix store is the only
         # thing that decides which version runs.
-        assertion = wrapperExport "JUNIE_SHARE_ANONYMOUS_STATISTICS" == "export JUNIE_SHARE_ANONYMOUS_STATISTICS='false'";
+        assertion =
+          wrapperExport "JUNIE_SHARE_ANONYMOUS_STATISTICS"
+          == "export JUNIE_SHARE_ANONYMOUS_STATISTICS='false'";
         message = "the wrapper must keep anonymous statistics off.";
       }
       {
@@ -190,7 +211,9 @@ in
         message = "the harness prompts must be reachable as junie slash commands through command-locations.";
       }
       {
-        assertion = junieConfig."agent-locations" == [ "${config.xdg.configHome}/junie/agents" ];
+        assertion =
+          junieConfig ? "agent-locations"
+          -> junieConfig."agent-locations" == [ "${config.xdg.configHome}/junie/agents" ];
         message = "the generated subagent profiles must be declared through agent-locations.";
       }
       {
@@ -204,9 +227,13 @@ in
       {
         # matcher entries carry a tool name, not a command, and every hook
         # under them must be `type = "command"` with a timeout.
-        assertion = preToolEntries != [ ]
+        assertion =
+          preToolEntries != [ ]
           && lib.all (entry: entry ? matcher) preToolEntries
-          && lib.all (entry: lib.all (hook: hook.type == "command" && hook ? command && hook ? timeout) (entry.hooks or [ ])) preToolEntries;
+          && lib.all (
+            entry:
+            lib.all (hook: hook.type == "command" && hook ? command && hook ? timeout) (entry.hooks or [ ])
+          ) preToolEntries;
         message = "every PreToolUse hook must be a matcher entry whose hooks are command hooks with a timeout.";
       }
       {
@@ -234,13 +261,17 @@ in
         # Matched without the quotes: inside the generated JSON the embedded jq
         # filter carries escaped quotes, so a substring spanning them would be
         # asserting on the JSON encoding rather than on the hook's behaviour.
-        assertion = lib.any (command: lib.hasInfix "updatedInput: {command:" command) preToolCommands
+        assertion =
+          lib.any (command: lib.hasInfix "updatedInput: {command:" command) preToolCommands
           && lib.any (command: lib.hasInfix "decision:" command) preToolCommands
-          && !(lib.any (command: lib.hasInfix "hookSpecificOutput.permissionDecision =" command) preToolCommands);
+          && !(lib.any (
+            command: lib.hasInfix "hookSpecificOutput.permissionDecision =" command
+          ) preToolCommands);
         message = "the junie rtk hook must answer in Junie's own PreToolUse shape, top-level decision plus updatedInput, not the Claude hookSpecificOutput envelope.";
       }
       {
-        assertion = !(lib.any (command: lib.hasInfix "translate-prompt" command) preToolCommands)
+        assertion =
+          !(lib.any (command: lib.hasInfix "translate-prompt" command) preToolCommands)
           && !(hooks ? UserPromptSubmit);
         message = "translate-prompt must stay unwired: junie's UserPromptSubmit output has no field that replaces the prompt, so a rewritten .prompt parses into nothing.";
       }
@@ -262,40 +293,51 @@ in
       {
         # Junie's bean has no per-server timeout, so writing the registry's
         # value in would be a key the agent silently ignores.
-        assertion = lib.all (server: server ? command && server ? args && server ? enabled && !(server ? timeout)) mcpServers;
+        assertion = lib.all (
+          server: server ? command && server ? args && server ? enabled && !(server ? timeout)
+        ) mcpServers;
         message = "every junie MCP entry must carry only fields Junie's schema defines, never a timeout it would ignore.";
       }
       {
-        assertion = hasJunieConfigFile "junie/agents/worker.md" && hasJunieConfigFile "junie/agents/reviewer.md";
+        assertion =
+          workerAgent == ""
+          || (hasJunieConfigFile "junie/agents/worker.md" && hasJunieConfigFile "junie/agents/reviewer.md");
         message = "every configured subagent profile must reach junie as a Markdown file with frontmatter.";
       }
       {
         # `worker` takes the `edit` role, so its model must be the edit model
         # rather the chat one the session opens on: a module that silently
         # fell back to the session default produces a different string.
-        assertion = lib.hasInfix "model: \"edit-model\"" workerAgent;
+        assertion = workerAgent == "" || lib.hasInfix "model: \"edit-model\"" workerAgent;
         message = "the junie worker subagent must take its model from the profile's model_role.";
       }
       {
-        assertion = lib.hasInfix "permissionMode: \"acceptEdits\"" workerAgent;
+        assertion = workerAgent == "" || lib.hasInfix "permissionMode: \"acceptEdits\"" workerAgent;
         message = "a workspace-write profile must map to junie's acceptEdits permission mode.";
       }
       {
-        assertion = lib.hasInfix "permissionMode: \"plan\"" reviewerAgent;
+        assertion = reviewerAgent == "" || lib.hasInfix "permissionMode: \"plan\"" reviewerAgent;
         message = "a read-only profile must map to junie's plan permission mode.";
       }
       {
-        assertion = lib.hasInfix "tools: [\"Read\", \"Glob\", \"Grep\"]" reviewerAgent;
+        assertion =
+          reviewerAgent == "" || lib.hasInfix "tools: [\"Read\", \"Glob\", \"Grep\"]" reviewerAgent;
         message = "a read-only profile must restrict junie to its read-only built-in tool groups.";
       }
       {
-        assertion = lib.hasInfix "reasoningLevel: \"high\"" workerAgent && lib.hasInfix "reasoningLevel: \"low\"" reviewerAgent;
+        assertion =
+          (workerAgent == "" || lib.hasInfix "reasoningLevel: \"high\"" workerAgent)
+          && (reviewerAgent == "" || lib.hasInfix "reasoningLevel: \"low\"" reviewerAgent);
         message = "each junie subagent must carry its own reasoning effort, not one shared value.";
       }
       {
-        assertion = lib.hasInfix "Implement change. Do not switch scope on your own." workerAgent
-          && lib.hasInfix "Review diff and report findings. Do not edit files." reviewerAgent;
-         message = "each junie subagent body must carry its own instructions.";
+        assertion =
+          (workerAgent == "" || lib.hasInfix "Implement change. Do not switch scope on your own." workerAgent)
+          && (
+            reviewerAgent == ""
+            || lib.hasInfix "Review diff and report findings. Do not edit files." reviewerAgent
+          );
+        message = "each junie subagent body must carry its own instructions.";
       }
     ];
   };

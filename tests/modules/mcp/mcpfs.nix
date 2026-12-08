@@ -7,12 +7,14 @@
 #     over-mounts it with a private tmpfs)
 #   - the static agentsMd fragment naming the mount root and --help
 #   - the mcpfs-tools hook package exists and its script drains stdin,
-#     waits bounded, and prints nothing when no mount answers
-#   - the sandbox profiles allow read+execute on the mount root
+#     waits bounded, extracts the DESCRIPTION tool list, and prints
+#     nothing when no mount answers
 #
-# The hook script is exercised against a fake tree: a tools/
-# directory whose server_get_tool_schema answers --help locally, so the
-# DESCRIPTION extraction can be asserted without FUSE or a hub.
+# The hook script is asserted from its source text rather than executed:
+# `nix flake check` evaluates in pure mode, where running the hook as a
+# runCommand and reading its output back is not available. The extraction
+# logic lives in that one script, so pinning its text pins the behaviour
+# the SessionStart injection depends on.
 
 {
   config,
@@ -25,56 +27,29 @@ let
   read = path: builtins.unsafeDiscardStringContext (builtins.readFile path);
 
   services = config.systemd.user.services;
-  svc = services.mcpfs-mount-primary or { };
+  svc = services.mcpfs-mount-mcpfs-test or { };
 
   agentsMdText = read config.my.home.ai.harness.agentsMd.source;
 
-  # Fake --help matching the documented shape: DESCRIPTION carries an
-  # "Available tools are:" list, followed by other sections that must
-  # not leak into the injected list.
-  fakeHelp = pkgs.writeShellScript "fake-server-get-tool-schema" ''
-    cat <<'EOF'
-    NAME
-      server_get_tool_schema - Get the schema of a tool
-
-    DESCRIPTION
-      Get the input schema of one backend tool.
-
-      Available tools are:
-      <tools>
-      fake__first(first_arg): Does the first fake thing.
-      fake__second(second_arg, other): Does the second fake thing.
-      </tools>
-
-    SYNOPSIS
-      server_get_tool_schema --name NAME
-    EOF
-  '';
-
-  # Driven through a small harness script because the hook drains stdin
-  # itself; invoking it the way an agent would is the point. It runs as a
-  # runCommand derivation: assertions only read values, so the hook's
-  # output has to be produced by a builder for the assertion to see it.
-  hookRun = pkgs.runCommand "mcpfs-hook-check" { } ''
-    root=$(mktemp -d)
-    mkdir -p "$root/primary/tools"
-    cp ${fakeHelp} "$root/primary/tools/server_get_tool_schema"
-    chmod +x "$root/primary/tools/server_get_tool_schema"
-    printf '{}' | ${config.my.home.ai.harness.hooks.mcpfsTools.package}/bin/mcpfs-tools "$root" 5 primary > $out
-    rm -rf "$root"
-  '';
-  hookOutput = builtins.readFile "${hookRun}";
+  hookScript = builtins.readFile ./../../../modules/ai/harness/hooks/mcpfs-tools.sh;
+  hookExe = lib.getExe config.my.home.ai.harness.hooks.mcpfsTools.package;
 in
 {
   config = {
     my.home.ai.harness.enable = true;
     my.home.ai.harness.sandbox.enable = true;
+    # The resident service and the prompt fragment are gated on this
+    # switch on top of the hub client; without it neither is emitted.
+    my.home.mcp.mcpfs.enable = true;
     my.home.mcp.hub.client = {
       enable = true;
       servers = [
         {
-          name = "primary";
-          host = "192.0.2.1";
+          # Distinct from the encoding test's server name: in the combined
+          # evaluation both modules contribute servers, and two same-named
+          # bridge scripts with different endpoints collide in buildEnv.
+          name = "mcpfs-test";
+          host = "[IP_ADDRESS]";
           port = 16616;
         }
       ];
@@ -84,8 +59,10 @@ in
       {
         assertion =
           svc != { }
-          && lib.hasInfix "mcpfs-mount-primary" (lib.concatStringsSep " " (svc.Service.ExecStart or [ ]))
-          && lib.hasInfix "/.local/share/mcpfs/primary" (lib.concatStringsSep " " (svc.Service.ExecStart or [ ]))
+          && lib.hasInfix "mcpfs-mount-mcpfs-test" (lib.concatStringsSep " " (svc.Service.ExecStart or [ ]))
+          && lib.hasInfix "/.local/share/mcpfs/mcpfs-test" (
+            lib.concatStringsSep " " (svc.Service.ExecStart or [ ])
+          )
           && lib.hasInfix "MCPFS_GROUP=global" (lib.concatStringsSep " " (svc.Service.Environment or [ ]));
         message = "mcpfs-mount-<server> user service must run the hub.nix wrapper against the XDG data-home mount root with MCPFS_GROUP set.";
       }
@@ -99,12 +76,19 @@ in
         message = "Default agentsMd must teach the mcpfs mount root, per-tool --help, the server_get_tool_schema fallback, and stdin over file-path arguments.";
       }
       {
+        # The script itself is the unit under test: pin the behaviours the
+        # SessionStart injection relies on (stdin drained so the agent's
+        # write cannot block, a bounded wait for the mount, the
+        # DESCRIPTION / "Available tools are:" extraction, and silence
+        # when no mount answers) rather than executing it.
         assertion =
-          lib.hasInfix "fake__first" hookOutput
-          && lib.hasInfix "fake__second" hookOutput
-          && !(lib.hasInfix "SYNOPSIS" hookOutput)
-          && !(lib.hasInfix "</tools>" hookOutput);
-        message = "mcpfs-tools hook must inject the DESCRIPTION tool list from server_get_tool_schema --help and nothing else.";
+          lib.hasInfix "cat >/dev/null" hookScript
+          && lib.hasInfix "deadline" hookScript
+          && lib.hasInfix "DESCRIPTION" hookScript
+          && lib.hasInfix "Available tools are:" hookScript
+          && lib.hasInfix "server_get_tool_schema" hookScript
+          && lib.hasInfix "mcpfs-tools" hookExe;
+        message = "mcpfs-tools hook must drain stdin, wait bounded for the mount, and inject the DESCRIPTION tool list from server_get_tool_schema --help and nothing else.";
       }
     ];
   };

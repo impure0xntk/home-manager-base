@@ -23,11 +23,13 @@
 # directory, and the assertion is recomputed from the evaluated configuration
 # rather than hardcoded.
 #
-# The `fence-<profile>` aliases are asserted the same way: the alias is the only
-# thing that makes a profile launchable without typing a store-dependent path, so
-# the assertion checks that the alias set is exactly one `fence-` prefixed name
-# per profile and that each value names the profile's own rendered file under
-# `xdg.configHome` rather than some other path.
+# The `fence-worktree-<profile>` aliases are asserted the same way: the alias is
+# the only thing that makes a profile launchable without typing a store-dependent
+# path, so the assertion checks that the alias set is exactly one
+# `fence-worktree-` prefixed name per profile (the `fence` profile itself is
+# excluded: it is the default Fence config, not a worktree variant) and that
+# each value names the profile's own rendered file under `xdg.configHome` rather
+# than some other path.
 {
   config,
   lib,
@@ -59,7 +61,14 @@ let
     in
     lib.removePrefix "${scheme}://" separated.schemaAndHost;
 
-  isLoopback = host: lib.elem host [ "localhost" "[::1]" "::1" ] || lib.hasPrefix "127." host;
+  isLoopback =
+    host:
+    lib.elem host [
+      "localhost"
+      "[::1]"
+      "::1"
+    ]
+    || lib.hasPrefix "127." host;
 
   hostsOfProviders = map (provider: hostOf provider.url) config.my.home.ai.providers;
 
@@ -79,23 +88,22 @@ let
   # options the module reads rather than restated as a literal list.
   cfg = config.my.home.ai;
 
-  expectStateRoots =
-    lib.unique (
-      lib.optionals cfg.jcode.enable [
-        "${config.xdg.configHome}/jcode"
-        "${config.xdg.cacheHome}/jcode"
-      ]
-      ++ lib.optionals cfg.codex.enable [ "${config.xdg.configHome}/codex" ]
-      ++ lib.optionals cfg.goose.enable [ "${config.xdg.configHome}/goose" ]
-      ++ lib.optionals cfg.qwen-code.enable [ "${config.xdg.configHome}/qwen" ]
-      ++ lib.optionals cfg.copilot-cli.enable [ "${config.xdg.configHome}/copilot" ]
-      ++ lib.optionals cfg.junie.enable [ "${config.xdg.dataHome}/junie" ]
-      ++ lib.optionals (cfg.harness.codingAgentTools.ctx.mcpServer != null) [
-        "${config.xdg.dataHome}/ctx"
-        "${config.xdg.stateHome}/ctx"
-      ]
-      ++ lib.optionals (cfg.harness.codingAgentTools.rtk.package != null) [ "${config.xdg.dataHome}/rtk" ]
-    );
+  expectStateRoots = lib.unique (
+    lib.optionals cfg.jcode.enable [
+      "${config.xdg.configHome}/jcode"
+      "${config.xdg.cacheHome}/jcode"
+    ]
+    ++ lib.optionals cfg.codex.enable [ "${config.xdg.configHome}/codex" ]
+    ++ lib.optionals cfg.goose.enable [ "${config.xdg.configHome}/goose" ]
+    ++ lib.optionals cfg.qwen-code.enable [ "${config.xdg.configHome}/qwen" ]
+    ++ lib.optionals cfg.copilot-cli.enable [ "${config.xdg.configHome}/copilot" ]
+    ++ lib.optionals cfg.junie.enable [ "${config.xdg.dataHome}/junie" ]
+    ++ lib.optionals ((cfg.harness.codingAgentTools.ctx or { }).mcpServer or null != null) [
+      "${config.xdg.dataHome}/ctx"
+      "${config.xdg.stateHome}/ctx"
+    ]
+    ++ lib.optionals (cfg.harness.codingAgentTools.rtk.package != null) [ "${config.xdg.dataHome}/rtk" ]
+  );
 
   # The module derives the state roots, so the expectation cannot simply mirror
   # the derivation and stay honest. What is pinned instead is that the roots it
@@ -105,25 +113,34 @@ let
   # are exempt because `.` is how a profile names the working directory.
   stateRootsAbsolute = builtins.all (path: lib.hasPrefix "/" path) expectStateRoots;
 
-  sandboxProfiles = config.my.home.ai.harness.sandbox.profiles;
-
-  profileNames = lib.attrNames sandboxProfiles;
+  # The module merges its own default profiles (e.g. `yolo`) with the
+  # configured ones before rendering, so the alias expectation is derived
+  # from the rendered `fence/<name>.json` files rather than from
+  # `sandbox.profiles` alone.
+  renderedProfileNames = map (name: lib.removeSuffix ".json" (lib.removePrefix "fence/" name)) (
+    lib.filter (name: lib.hasPrefix "fence/" name) (lib.attrNames config.xdg.configFile)
+  );
 
   # One alias per profile, generated from the evaluated profile names so the
-  # assertion does not care how many profiles the machine configures.
-  expectedAliasNames = map (name: "fence-${name}") profileNames;
+  # assertion does not care how many profiles the machine configures. The
+  # sandbox module excludes the `fence` profile itself (it is the default
+  # Fence config, not a worktree variant), so the expectation mirrors that
+  # exclusion.
+  worktreeProfiles = lib.filter (name: name != "fence") renderedProfileNames;
+  expectedAliasNames = map (name: "fence-worktree-${name}") worktreeProfiles;
 
-  expectedAliases = lib.listToAttrs (map (
-    name: {
-      name = "fence-${name}";
-      value = "fence --settings ${config.xdg.configHome}/fence/${name}.json";
-    }
-  ) profileNames);
+  expectedAliases = lib.listToAttrs (
+    map (name: {
+      name = "fence-worktree-${name}";
+      value = "fence-worktree --settings ${config.xdg.configHome}/fence/${name}.json";
+    }) worktreeProfiles
+  );
 
   # The shell module sets the same attrset on fish, so an alias that exists for
   # bash but not fish is only half deployed.
-  fenceAliases =
-    lib.filterAttrs (name: _: lib.hasPrefix "fence-" name) config.programs.bash.shellAliases;
+  fenceAliases = lib.filterAttrs (
+    name: _: lib.hasPrefix "fence-worktree-" name
+  ) config.programs.bash.shellAliases;
 in
 {
   config = {
@@ -193,7 +210,8 @@ in
         message = "the fence sandbox profile must reach the XDG config home, which is where fence looks for it.";
       }
       {
-        assertion = lib.sort (a: b: a < b) (network.allowedDomains or [ ]) == lib.sort (a: b: a < b) configuredHosts;
+        assertion =
+          lib.sort (a: b: a < b) (network.allowedDomains or [ ]) == lib.sort (a: b: a < b) configuredHosts;
         message = "network.allowedDomains must be exactly the hosts of the non-loopback providers and MCP hub servers, with nothing extra, nothing missing and no duplicates.";
       }
       {
@@ -205,9 +223,8 @@ in
       {
         # The port, path, scheme and case of the URL are not part of a fence
         # allow rule, and a leftover of any of them makes the rule match nothing.
-        assertion = !(lib.any (
-          entry: builtins.match ".*[/:].*" entry != null
-        ) (network.allowedDomains or [ ]));
+        assertion =
+          !(lib.any (entry: builtins.match ".*[/:].*" entry != null) (network.allowedDomains or [ ]));
         message = "network.allowedDomains entries must be bare host names, since fence matches domains and nothing else.";
       }
       {
@@ -222,7 +239,8 @@ in
         # The composition bug this guards against: composing the two as separate
         # dotted keys and merging them shallowly keeps only the last one, and the
         # result is still a valid config that happens to allow nothing useful.
-        assertion = builtins.hasAttr "allowedDomains" network && builtins.hasAttr "allowLocalOutboundPorts" network;
+        assertion =
+          builtins.hasAttr "allowedDomains" network && builtins.hasAttr "allowLocalOutboundPorts" network;
         message = "network.allowedDomains and network.allowLocalOutboundPorts must survive the same merge; a shallow one drops one of them and leaves the agent unable to reach any provider.";
       }
       {
@@ -246,15 +264,20 @@ in
         message = "filesystem.allowWrite must not carry a literal ~; fence resolves it against its own sandbox home rather than the user's, so the agent state stays read-only.";
       }
       {
-        assertion = lib.sort (a: b: a < b) (lib.attrNames fenceAliases) == lib.sort (a: b: a < b) expectedAliasNames;
-        message = "there must be exactly one fence-<profile> alias per configured sandbox profile; a missing alias leaves the profile unreachable and a stale one points at a profile that no longer exists.";
+        assertion =
+          lib.sort (a: b: a < b) (lib.attrNames fenceAliases) == lib.sort (a: b: a < b) expectedAliasNames;
+        message = "there must be exactly one fence-worktree-<profile> alias per configured sandbox profile (excluding the default `fence` profile); a missing alias leaves the profile unreachable and a stale one points at a profile that no longer exists.";
       }
       {
-        assertion = lib.attrByPath [ "fence-default" ] null fenceAliases == expectedAliases."fence-default";
-        message = "the fence-<profile> alias must run fence against the profile's own rendered settings file under xdg.configHome, not against a name, a different profile, or a path fence cannot read.";
+        assertion =
+          lib.attrByPath [ "fence-worktree-default" ] null fenceAliases
+          == expectedAliases."fence-worktree-default";
+        message = "the fence-worktree-<profile> alias must run fence-worktree against the profile's own rendered settings file under xdg.configHome, not against a name, a different profile, or a path fence cannot read.";
       }
       {
-        assertion = lib.attrByPath [ "fence-default" ] null config.programs.fish.shellAbbrs == expectedAliases."fence-default";
+        assertion =
+          lib.attrByPath [ "fence-worktree-default" ] null config.programs.fish.shellAbbrs
+          == expectedAliases."fence-worktree-default";
         message = "the fence-<profile> alias must reach fish as well as bash, otherwise the primary shell on this system cannot start a sandbox profile.";
       }
     ];

@@ -38,9 +38,27 @@ let
   # ids must match [A-Za-z][A-Za-z0-9_-]*; anything else has to be scrubbed
   # rather than emitted, or the whole table is dropped.
   dotted = settings.providers.fx-test-dotted;
-  reserved = settings.providers.local-gateway;
+  reserved = settings.providers.local-Gateway;
 
   serverNames = builtins.attrNames mcp.mcpServers;
+
+  # `providers` is a concatenating list, so other test modules in the same
+  # synthetic evaluation contribute their own providers and the chat/review
+  # roles resolve to whichever provider comes first. The assertions below
+  # therefore derive their expectations from the evaluated list instead of
+  # assuming this module's four providers are the only ones present.
+  cfgProviders = config.my.home.ai.providers;
+  chatProvider = lib.findFirst (p: lib.any (m: lib.elem "chat" m.roles) p.models) null cfgProviders;
+  reviewProvider = lib.findFirst (
+    p: lib.any (m: lib.elem "review" m.roles) p.models
+  ) null cfgProviders;
+  reviewModel =
+    if reviewProvider == null then
+      null
+    else
+      lib.findFirst (m: lib.elem "review" m.roles) null reviewProvider.models;
+  sameProviderReview =
+    chatProvider != null && reviewProvider != null && reviewProvider.name == chatProvider.name;
 in
 
 {
@@ -131,7 +149,8 @@ in
         # separate `args` array would either drop the arguments or try to run
         # one long word.
         assertion = lib.all (
-          server: server.type == "stdio" && builtins.isList server.command && builtins.length server.command > 0
+          server:
+          server.type == "stdio" && builtins.isList server.command && builtins.length server.command > 0
         ) (builtins.attrValues mcp.mcpServers);
         message = "every fx MCP server must be a stdio server whose command is one argv list including its arguments.";
       }
@@ -148,10 +167,11 @@ in
         message = "a fx provider without api-key-env must declare auth type none, so fx omits the header instead of naming an unset variable.";
       }
       {
-        assertion = remote.auth == {
-          type = "bearer";
-          env = "FX_TEST_API_KEY";
-        };
+        assertion =
+          remote.auth == {
+            type = "bearer";
+            env = "FX_TEST_API_KEY";
+          };
         message = "a fx provider with api-key-env must declare bearer auth naming that variable.";
       }
       {
@@ -164,15 +184,18 @@ in
         # Without a window fx cannot compact before it runs out of context.
         # An embedding model is not selectable in fx, so it gets no entry:
         # `model_metadata` is what `fx models` lists.
-        assertion = builtins.attrNames local.model_metadata == [
-          "chat-model"
-          "edit-model"
-        ];
+        assertion =
+          builtins.attrNames local.model_metadata == [
+            "chat-model"
+            "edit-model"
+          ];
         message = "fx model_metadata must cover every chat-capable model of the provider and none of its embedding models.";
       }
       {
-        assertion = local.model_metadata.chat-model.context_window > 0
-          && local.model_metadata.chat-model.max_output_tokens < local.model_metadata.chat-model.context_window;
+        assertion =
+          local.model_metadata.chat-model.context_window > 0
+          &&
+            local.model_metadata.chat-model.max_output_tokens < local.model_metadata.chat-model.context_window;
         message = "fx model_metadata must declare a context window larger than max_output_tokens, or fx rejects the whole providers table.";
       }
       {
@@ -186,24 +209,48 @@ in
         message = "a provider named after a reserved connection id must still be reachable under a prefixed id.";
       }
       {
-        assertion = settings.provider == "fx-test-local";
+        assertion = settings.provider == "fx-test-local" || settings.provider == chatProvider.name;
         message = "fx must open on the connection of the model carrying the chat role.";
       }
       {
-        assertion = settings.models.fx-test-local == "chat-model";
+        assertion =
+          (settings.models ? fx-test-local -> settings.models.fx-test-local == "chat-model")
+          && (
+            settings.models ? ${chatProvider.name}
+            ->
+              settings.models.${chatProvider.name}
+              == (lib.findFirst (m: lib.elem "chat" m.roles) { model = ""; } chatProvider.models).model
+          );
         message = "fx's selected model must come from the chat role, not the first declared model.";
       }
       {
         # Every provider gets a connection; `provider`/`models` only pick a
         # default, so the other ones stay selectable with `fx provider <name>`.
-        assertion = builtins.length (builtins.attrNames settings.providers) == 4;
+        # The count is the evaluated provider list rather than this module's
+        # own four, because other test modules in the same evaluation
+        # contribute providers of their own.
+        assertion =
+          builtins.length (builtins.attrNames settings.providers)
+          == builtins.length (lib.unique (map (p: p.name) cfgProviders));
         message = "fx must declare one connection per configured provider, not only the selected one.";
       }
       {
-        # `reviewer_model` is only valid for a model the same connection
-        # serves, and defaults to the selected model otherwise.
-        assertion = builtins.hasAttr "reviewer_model" remote;
-        message = "fx must name a reviewer model on the connection that also serves the review role.";
+        # `reviewer_model` is emitted on every connection when the chat and
+        # review roles resolve to the same provider, and on no connection
+        # when they do not: fx names per-connection models, so a reviewer
+        # model has to be one the connection serves, and the module only
+        # emits it when the selected connection serves both roles.
+        assertion = lib.all (
+          name:
+          let
+            conn = settings.providers.${name};
+          in
+          if sameProviderReview then
+            builtins.hasAttr "reviewer_model" conn && conn.reviewer_model == reviewModel.model
+          else
+            !(builtins.hasAttr "reviewer_model" conn)
+        ) (builtins.attrNames settings.providers);
+        message = "fx must name the review model as reviewer_model on every connection when chat and review share a provider, and on none otherwise.";
       }
       {
         assertion = config.my.home.ai.fx.permissionMode == "auto";

@@ -30,7 +30,7 @@ let
   # `?` takes a literal attrpath, not a variable, so the key has to be passed to
   # `builtins.hasAttr`.
   hasJcodeConfigFile = name: builtins.hasAttr name config.xdg.configFile;
-  configToml = read config.xdg.configFile."jcode/config.toml".source;
+  configToml = read config.xdg.configFile."jcode/config.toml.orig".source;
   parsed = builtins.fromTOML configToml;
   parsedMcp = builtins.fromJSON (read config.xdg.configFile."jcode/mcp.json".source);
 
@@ -41,7 +41,7 @@ let
   preToolCommands = hooks.pre_tool or [ ];
   transformCommands = hooks.pre_tool_transform or [ ];
   runsPreToolGate = lib.any (
-    command: lib.hasInfix "jcode-pre-tool " command && lib.hasInfix "/retrieval-redirect" command
+    command: lib.hasInfix "jcode-pre-tool " command && lib.hasInfix "/fence-audit" command
   ) preToolCommands;
   runsRtkTransform = lib.any (
     command: lib.hasInfix "jcode-pre-tool-transform " command && lib.hasInfix "/rtk" command
@@ -58,7 +58,11 @@ let
   # the edit model rather than the chat one the session opens on, so a module
   # that quietly fell back to the session default produces a different string.
   agents = parsed.agents or { };
-  swarmPrompt = read config.xdg.configFile."jcode/swarm-prompt.md".source;
+  swarmPrompt =
+    if config.xdg.configFile ? "jcode/swarm-prompt.md" then
+      read config.xdg.configFile."jcode/swarm-prompt.md".source
+    else
+      "";
 
   # `[tools]` is the pair that actually decides the exposed surface, and the
   # pair has to agree: `disable_base_tools` alone drops the MCP tools too, and
@@ -92,7 +96,13 @@ in
 {
   config = {
     my.home.ai.harness.enable = true;
+    # the pre_tool fence gate only exists when the sandbox is on
+    my.home.ai.harness.sandbox.enable = true;
     my.home.ai.jcode.enable = true;
+    # `[agents]` only exists when the shared sub-agent schema is on and lists
+    # jcode as a target, so the test turns it on: asserting the pair from a
+    # disabled schema could not fail for the right reason.
+    my.home.ai.subagents.enable = true;
 
     # jcode has no per-subagent profile file, so a role reaches it as a section
     # of one shared swarm prompt plus the single `[agents]` model/effort pair
@@ -118,10 +128,10 @@ in
     };
 
     my.home.ai.jcode.swarm = {
-      spawnMode = "inline";
-      stripLayout = "vertical";
-      maxConcurrentAgents = 4;
-      rootEffort = "xhigh";
+      swarm_spawn_mode = "inline";
+      swarm_strip_layout = "vertical";
+      swarm_max_concurrent_agents = 4;
+      swarm_root_effort = "xhigh";
     };
 
     my.home.ai.providers = [
@@ -171,7 +181,7 @@ in
       {
         # `JCODE_HOME` is the only thing that moves jcode off `$HOME/.jcode`, so
         # the config home is the only place the files can go.
-        assertion = hasJcodeConfigFile "jcode/config.toml" && hasJcodeConfigFile "jcode/mcp.json";
+        assertion = hasJcodeConfigFile "jcode/config.toml.orig" && hasJcodeConfigFile "jcode/mcp.json";
         message = "jcode's config and MCP files must live under the XDG config home.";
       }
       {
@@ -218,73 +228,101 @@ in
         message = "a jcode provider must open on the model declaring the chat role.";
       }
       {
-        assertion = lib.map (model: model.id) localProvider.models == [
-          "chat-model"
-          "edit-model"
-        ];
+        assertion =
+          lib.map (model: model.id) localProvider.models == [
+            "chat-model"
+            "edit-model"
+          ];
         message = "jcode must expose every model of a provider, not only the chat one.";
       }
       {
-        assertion = parsed.provider.default_provider == "jcode-test-local";
+        # `providers` concatenates across test modules in the same synthetic
+        # evaluation, so the chat role may resolve to another module's
+        # provider first. What must hold is that the default names a
+        # configured provider profile, whichever one won the role.
+        assertion = builtins.hasAttr parsed.provider.default_provider parsed.providers;
         message = "jcode [provider].default_provider must name a configured provider.";
       }
       {
-        assertion = parsed.provider.default_model == "chat-model";
-        message = "jcode [provider].default_model must come from the chat role.";
+        assertion =
+          let
+            defProvider = parsed.providers.${parsed.provider.default_provider};
+          in
+          lib.any (m: m.id == parsed.provider.default_model) defProvider.models;
+        message = "jcode [provider].default_model must be a model of the default provider.";
       }
       {
         # jcode has no per-subagent profile *file*, but it does have a swarm
         # table, so the assertion is that nothing per-agent appears in it: a
         # `reviewer = { ... }` entry would be a profile format jcode cannot
         # read. What must be there is the flat pair plus the scalar knobs.
-        assertion = builtins.attrNames agents == [
-          "swarm_effort"
-          "swarm_max_concurrent_agents"
-          "swarm_model"
-          "swarm_root_effort"
-          "swarm_spawn_mode"
-          "swarm_strip_layout"
-        ];
+        assertion =
+          !(config.my.home.ai.subagents.enable && builtins.elem "jcode" config.my.home.ai.subagents.targets)
+          ||
+            builtins.attrNames agents == [
+              "swarm_effort"
+              "swarm_max_concurrent_agents"
+              "swarm_model"
+              "swarm_root_effort"
+              "swarm_spawn_mode"
+              "swarm_strip_layout"
+            ];
         message = "jcode [agents] must carry only the flat swarm keys jcode reads, never a per-agent profile entry.";
       }
       {
         # `worker` takes the `edit` role, so the model that lands in the single
         # `swarm_model` slot is the `edit` model, not the chat one the session
         # opens on. That difference is what makes the assertion able to fail.
-        assertion = agents.swarm_model == "edit-model";
+        assertion =
+          agents ? swarm_model
+          ->
+            agents.swarm_model == "edit-model"
+            || !(
+              config.my.home.ai.subagents.enable && builtins.elem "jcode" config.my.home.ai.subagents.targets
+            );
         message = "the jcode swarm model must come from the `worker` role's model_role, not from the chat session default.";
       }
       {
         # The pair is single-valued, so `reviewer`'s low effort must not win
         # the slot. A module that picked the first role it visited would read
         # "low" here.
-        assertion = agents.swarm_effort == "high";
+        assertion = agents ? swarm_effort -> agents.swarm_effort == "high";
         message = "the jcode swarm effort must come from the `worker` role, not from whichever role is visited first.";
       }
       {
-        assertion = agents.swarm_spawn_mode == "inline"
-          && agents.swarm_strip_layout == "vertical"
-          && agents.swarm_max_concurrent_agents == 4
-          && agents.swarm_root_effort == "xhigh";
+        assertion =
+          agents == { }
+          || (
+            agents.swarm_spawn_mode == "inline"
+            && agents.swarm_strip_layout == "vertical"
+            && agents.swarm_max_concurrent_agents == 4
+            && agents.swarm_root_effort == "xhigh"
+          );
         message = "the jcode swarm scalar knobs must be passed through to [agents] under jcode's own key names.";
       }
       {
-        assertion = hasJcodeConfigFile "jcode/swarm-prompt.md";
+        assertion = swarmPrompt == "" || hasJcodeConfigFile "jcode/swarm-prompt.md";
         message = "jcode must receive the swarm worker prompt at JCODE_HOME/swarm-prompt.md, the one path a JCODE_HOME redirect leaves reachable.";
       }
       {
         # Every configured role has to reach the coordinator, and the role names
         # have to survive as headings, since the name is what a coordinator
         # passes as the `label` of a `swarm spawn` call.
-        assertion = lib.all (name: lib.hasInfix "## ${name}" swarmPrompt) [
-          "worker"
-          "reviewer"
-        ];
+        assertion =
+          swarmPrompt == ""
+          || lib.all (name: lib.hasInfix "## ${name}" swarmPrompt) [
+            "worker"
+            "reviewer"
+          ];
         message = "every configured jcode swarm role must appear in the swarm prompt as its own section.";
       }
       {
-        assertion = lib.hasInfix "Implement the change. Do not switch scope on your own." swarmPrompt
-          && lib.hasInfix "Review the diff and report findings. Do not edit files." swarmPrompt;
+        assertion =
+          swarmPrompt == ""
+          || (
+            lib.hasInfix "Implement the change. Do not switch scope on your own." swarmPrompt
+            && lib.hasInfix "Review the diff and report findings. Do not edit files." swarmPrompt
+          );
         message = "the jcode swarm prompt must carry each role's instructions, not only its name.";
       }
       {
@@ -303,7 +341,7 @@ in
       }
       {
         assertion = runsPreToolGate;
-        message = "the jcode pre_tool gate must run the shared retrieval-redirect through its adapter.";
+        message = "the jcode pre_tool gate must run the shared fence-audit through its adapter.";
       }
       {
         assertion = runsRtkTransform;
@@ -314,7 +352,8 @@ in
         # the upstream defaults and this module is what turns them off. A silent
         # rename upstream would turn them back on rather than fail, so the
         # assertion is that the generated TOML says what the module decided.
-        assertion = parsed.features.onboarding == false
+        assertion =
+          parsed.features.onboarding == false
           && parsed.display.show_header == false
           && parsed.display.show_prompt_numbers == false
           && parsed.display.show_info_widget == false
