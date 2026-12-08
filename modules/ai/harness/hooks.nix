@@ -34,7 +34,12 @@
 # environment works in a login shell and drops the prompt or the tool input in
 # a hook process, which is the only shape a hook is ever run in.
 
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   # Every language under my.home.languages contributes its declared
@@ -97,9 +102,34 @@ let
         };
       in
       if tooling ? syntax && tooling.syntax != null then
-        tooling // { treeSitterSyntax = lane // { blocking = false; }; }
+        if (tooling.syntaxOnly or false) then
+          tooling
+        else
+          tooling
+          // {
+            treeSitterSyntax = lane // {
+              blocking = false;
+            };
+          }
       else
         tooling // { syntax = lane; };
+  # syntaxOnly (per-language opt-out in tooling-type.nix): keep only
+  # the syntax lane. When the language declares no syntax lane of its
+  # own the generic tree-sitter gate below still applies as the
+  # blocking syntax check; the second signal and every other lane
+  # (diagnostics, formatter including rewrites) are dropped.
+  withSyntaxOnly =
+    tooling:
+    if (tooling.syntaxOnly or false) then
+      {
+        inherit (tooling) extensions;
+      }
+      // lib.optionalAttrs (tooling ? syntax && tooling.syntax != null) { inherit (tooling) syntax; }
+      // {
+        syntaxOnly = true;
+      }
+    else
+      tooling;
   languageToolings = lib.filterAttrs (_: v: v != null) (
     lib.mapAttrs (
       _: tooling:
@@ -108,17 +138,20 @@ let
           if tooling == null then
             null
           else
-            lib.filterAttrs (n: v: v != null && n != "treeSitter") tooling;
+            lib.filterAttrs (n: v: v != null && n != "treeSitter") (withSyntaxOnly tooling);
       in
-      if projected == null then null else withTreeSitterSyntax (projected // { treeSitter = tooling.treeSitter or null; })
+      if projected == null then
+        null
+      else
+        lib.filterAttrs (n: v: n != "syntaxOnly") (
+          withTreeSitterSyntax (projected // { treeSitter = tooling.treeSitter or null; })
+        )
     ) (lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages)
   );
   toolingRegistry = pkgs.writeText "tooling-registry.json" (
     builtins.toJSON { languages = languageToolings; }
   );
-  toolingCheckScript = pkgs.writeText "tooling-check.py" (
-    builtins.readFile ./hooks/tooling-check.py
-  );
+  toolingCheckScript = pkgs.writeText "tooling-check.py" (builtins.readFile ./hooks/tooling-check.py);
   toolingCheck = pkgs.writeShellApplication {
     name = "tooling-check";
     text = ''

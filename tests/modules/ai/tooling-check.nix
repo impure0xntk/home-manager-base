@@ -18,7 +18,12 @@
 #   language that has a tree-sitter-grammars package (blocking where the
 #   language declares no syntax lane of its own, second and non-blocking
 #   under `treeSitterSyntax` otherwise).
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   harness = config.my.home.ai.harness;
@@ -71,9 +76,29 @@ let
         };
       in
       if tooling ? syntax && tooling.syntax != null then
-        tooling // { treeSitterSyntax = lane // { blocking = false; }; }
+        if (tooling.syntaxOnly or false) then
+          tooling
+        else
+          tooling
+          // {
+            treeSitterSyntax = lane // {
+              blocking = false;
+            };
+          }
       else
         tooling // { syntax = lane; };
+  withSyntaxOnly =
+    tooling:
+    if (tooling.syntaxOnly or false) then
+      {
+        inherit (tooling) extensions;
+      }
+      // lib.optionalAttrs (tooling ? syntax && tooling.syntax != null) { inherit (tooling) syntax; }
+      // {
+        syntaxOnly = true;
+      }
+    else
+      tooling;
   languageToolings = lib.filterAttrs (_: v: v != null) (
     lib.mapAttrs (
       _: tooling:
@@ -82,9 +107,14 @@ let
           if tooling == null then
             null
           else
-            lib.filterAttrs (n: v: v != null && n != "treeSitter") tooling;
+            lib.filterAttrs (n: v: v != null && n != "treeSitter") (withSyntaxOnly tooling);
       in
-      if projected == null then null else withTreeSitterSyntax (projected // { treeSitter = tooling.treeSitter or null; })
+      if projected == null then
+        null
+      else
+        lib.filterAttrs (n: v: n != "syntaxOnly") (
+          withTreeSitterSyntax (projected // { treeSitter = tooling.treeSitter or null; })
+        )
     ) (lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages)
   );
   registry = {
@@ -99,8 +129,14 @@ let
     ++ ((entry.treeSitterSyntax or { }).command or [ ])
     ++ lib.flatten (map (d: d.command) (entry.diagnostics or [ ]))
     ++ ((entry.formatter or { }).command or [ ]);
-  hasTreeSitterLane = name: (lang name ? syntax && lib.any (c: lib.hasInfix "tree-sitter" c) ((lang name).syntax.command or [ ])) || (lang name ? treeSitterSyntax);
-  isTreeSitterSyntax = entry: lib.any (c: lib.hasInfix "tree-sitter" c) (((entry.syntax or { }).command or [ ]));
+  hasTreeSitterLane =
+    name:
+    (
+      lang name ? syntax && lib.any (c: lib.hasInfix "tree-sitter" c) ((lang name).syntax.command or [ ])
+    )
+    || (lang name ? treeSitterSyntax);
+  isTreeSitterSyntax =
+    entry: lib.any (c: lib.hasInfix "tree-sitter" c) (((entry.syntax or { }).command or [ ]));
   hasFilePlaceholder = name: lib.any (c: lib.hasInfix "{file}" c) (commandsOf (lang name));
 
   # Which tree-sitter grammar each language resolves to, read off the
@@ -112,7 +148,8 @@ let
   # which would resolve to the nonexistent tree-sitter-shell grammar
   # and silently drop the lane, and a default that stops deriving
   # from the language name for the languages that set nothing.
-  treeSitterCommandOf = name:
+  treeSitterCommandOf =
+    name:
     let
       e = lang name;
     in
@@ -136,7 +173,8 @@ let
     markdown = "markdown";
     sql = "sql";
   };
-  selectsExpectedGrammar = name: expectedGrammars ? ${name} && treeSitterGrammarOf name == expectedGrammars.${name};
+  selectsExpectedGrammar =
+    name: expectedGrammars ? ${name} && treeSitterGrammarOf name == expectedGrammars.${name};
   declaredTreeSitter = name: (config.my.home.languages.${name}.tooling or { }).treeSitter or null;
 
   jcodeSettings = builtins.fromTOML (read config.xdg.configFile."jcode/config.toml.orig".source);
@@ -162,7 +200,8 @@ let
   toolingGooseEntries = lib.filter (
     entry: lib.elem toolingCheck (map (h: h.command) (entry.hooks or [ ]))
   ) gooseEntries;
-  gooseMatcher = if toolingGooseEntries == [ ] then "" else (lib.head toolingGooseEntries).matcher or "";
+  gooseMatcher =
+    if toolingGooseEntries == [ ] then "" else (lib.head toolingGooseEntries).matcher or "";
   enabledExtensions = lib.unique (
     lib.concatMap (lang: (lang.extensions or [ ])) (lib.attrValues registry.languages)
   );
@@ -191,6 +230,12 @@ in
       xml.enable = true;
     };
     my.home.languages.sql.enable = true;
+    # syntaxOnly suppresses every non-syntax lane for this language:
+    # python normally declares a check-only formatter and the harness
+    # adds a tree-sitter second signal, both must drop from the
+    # registry while the syntax lane (and blocking tree-sitter gate
+    # where the language has no syntax lane of its own) remains.
+    my.home.languages.python.tooling.syntaxOnly = true;
 
     assertions = [
       {
@@ -228,8 +273,22 @@ in
         message = "the packaged tooling-check wrapper must embed the generated registry and runner script.";
       }
       {
-        assertion = lib.all (name: (registry.languages.${name}.extensions or [ ]) != [ ]) (lib.attrNames registry.languages);
+        assertion = lib.all (name: (registry.languages.${name}.extensions or [ ]) != [ ]) (
+          lib.attrNames registry.languages
+        );
         message = "every language in the tooling registry must declare at least one extension.";
+      }
+      {
+        assertion =
+          hasLanguage "python"
+          && (lang "python" ? syntax)
+          && !(lang "python" ? formatter)
+          && !(lang "python" ? treeSitterSyntax);
+        message = "syntaxOnly must keep the syntax lane and drop formatter and tree-sitter second signal.";
+      }
+      {
+        assertion = hasLanguage "python" && ((lang "python").diagnostics or [ ]) == [ ];
+        message = "syntaxOnly must drop diagnostics lanes.";
       }
       {
         assertion =
@@ -237,8 +296,8 @@ in
         message = "nix tooling must declare a parse-only syntax lane and a check-only formatter.";
       }
       {
-        assertion = hasLanguage "python" && ((lang "python").formatter.scope or null) == "checkOnly";
-        message = "python tooling must declare a check-only formatter lane.";
+        assertion = hasLanguage "python" && (lang "python" ? syntax);
+        message = "python tooling must declare a syntax lane (kept under syntaxOnly).";
       }
       {
         assertion = hasLanguage "shell" && (lang "shell" ? syntax);
@@ -253,22 +312,33 @@ in
         message = "sql tooling must be diagnostics-only (sqruff lint, never fix).";
       }
       {
-        assertion = hasLanguage "json" && (lang "json" ? syntax) && (lang "json" ? treeSitterSyntax) && !(lang "json" ? formatter);
+        assertion =
+          hasLanguage "json"
+          && (lang "json" ? syntax)
+          && (lang "json" ? treeSitterSyntax)
+          && !(lang "json" ? formatter);
         message = "json tooling must declare a jq syntax lane and keep tree-sitter as the second signal.";
       }
       {
-        assertion = hasLanguage "toml" && (lang "toml" ? syntax) && (lang "toml").formatter.scope == "checkOnly";
+        assertion =
+          hasLanguage "toml" && (lang "toml" ? syntax) && (lang "toml").formatter.scope == "checkOnly";
         message = "toml tooling must declare a taplo syntax lane and a check-only formatter.";
       }
       {
-        assertion = hasLanguage "yaml" && (lang "yaml" ? syntax) && (lang "yaml").diagnostics != [ ] && !(lang "yaml" ? formatter);
+        assertion =
+          hasLanguage "yaml"
+          && (lang "yaml" ? syntax)
+          && (lang "yaml").diagnostics != [ ]
+          && !(lang "yaml" ? formatter);
         message = "yaml tooling must declare a yq syntax lane and yamllint diagnostics.";
       }
       {
-        assertion = hasLanguage "xml" && (lang "xml" ? syntax) && (lang "xml").formatter.scope == "checkOnly";
+        assertion =
+          hasLanguage "xml" && (lang "xml" ? syntax) && (lang "xml").formatter.scope == "checkOnly";
         message = "xml tooling must declare an xmllint syntax lane and a check-only formatter.";
       }
       {
+        # python is syntaxOnly in this test, so it carries no tree-sitter lane.
         assertion = lib.all hasTreeSitterLane [
           "java"
           "json"
@@ -276,7 +346,6 @@ in
           "yaml"
           "xml"
           "nix"
-          "python"
           "shell"
           "markdown"
           "sql"
@@ -291,7 +360,6 @@ in
           "yaml"
           "xml"
           "nix"
-          "python"
           "shell"
           "markdown"
           "sql"
@@ -301,7 +369,9 @@ in
       {
         assertion =
           let
-            defaults = lib.filterAttrs (n: _: declaredTreeSitter n != null) (lib.removeAttrs expectedGrammars [ "shell" ]);
+            defaults = lib.filterAttrs (n: _: declaredTreeSitter n != null) (
+              lib.removeAttrs expectedGrammars [ "shell" ]
+            );
           in
           lib.all (n: declaredTreeSitter n == n) (lib.attrNames defaults);
         message = "languages that set no treeSitter must resolve to the default derived from the language name.";
@@ -315,7 +385,10 @@ in
         message = "nix keeps its own syntax lane; tree-sitter must be the non-blocking second signal.";
       }
       {
-        assertion = (lang "markdown" ? syntax) && (lang "markdown").syntax.blocking && isTreeSitterSyntax (lang "markdown");
+        assertion =
+          (lang "markdown" ? syntax)
+          && (lang "markdown").syntax.blocking
+          && isTreeSitterSyntax (lang "markdown");
         message = "markdown has no syntax lane of its own, so tree-sitter must be its blocking syntax gate.";
       }
       {
