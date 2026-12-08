@@ -20,6 +20,7 @@ in
   config = lib.mkIf cfg.enable {
     my.home.languages.shell.tooling = {
       extensions = [ ".sh" ".bash" ".inc" ];
+      treeSitter = "bash";
       syntax.command = [ "${lib.getExe pkgs.bash}" "-n" "{file}" ];
       diagnostics = [
         { command = [ "${lib.getExe pkgs.unstable.shellcheck}" "{file}" ]; }

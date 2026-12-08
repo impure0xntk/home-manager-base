@@ -118,9 +118,12 @@ in {
   config = lib.mkIf cfg.enable {
     my.home.languages.java.tooling = {
       extensions = [ ".java" ];
-      # No parse-only lane: javac needs a build. PMD diagnostics plus the
-      # range formatter below cover the post-edit lane; a compile gate
-      # would be a separate Stop-gate concern.
+      # No compiler syntax lane: javac needs a build. The default
+      # tree-sitter lane becomes the blocking syntax gate (see
+      # hooks.nix), so a single file collapsing is still caught;
+      # PMD diagnostics plus the range formatter below cover the rest
+      # of the post-edit lane. A compile gate would be a separate
+      # Stop-gate concern.
       diagnostics = [
         {
           command = [ "${lib.getExe pmd}" "check" "--file" "{file}" "--rulesets" "category/java/bestpractices.xml" "--format" "text" ];

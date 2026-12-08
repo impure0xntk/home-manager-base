@@ -117,7 +117,7 @@ in
               ];
               AfterFileEdit = [
                 {
-                  matcher = "\\.(nix|py|sh|bash|inc|java|md|markdown|sql)$";
+                  matcher = "\\.(nix|py|sh|bash|inc|java|md|markdown|sql|json|toml|yaml|yml|xml)$";
                   hooks = [
                     {
                       type = "command";

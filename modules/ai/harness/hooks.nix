@@ -41,10 +41,77 @@ let
   # tooling (null while disabled or undeclared); the per-language
   # `tooling` options themselves are generated in
   # modules/languages/tooling.nix, so a new language needs no edit here.
+  #
+  # On top of the declared lanes the registry gains one tree-sitter
+  # syntax lane per language that declares a grammar under
+  # `my.home.languages.<lang>.tooling.treeSitter` (the grammar package
+  # suffix under pkgs.tree-sitter-grammars): the official CLI parses
+  # the edited file with the grammar library built from that package
+  # (`tree-sitter parse -q --lib-path <lib>.so {file}`). The CLI exits
+  # non-zero when the tree carries ERROR/MISSING nodes, so a language
+  # with no parse-only lane of its own (Java needs a build for javac,
+  # but a single file can still be checked for collapse) gets a
+  # blocking syntax gate via `syntax`, while a language that declares
+  # its own syntax lane keeps that deterministic checker as the primary
+  # gate and tree-sitter runs as a second, non-blocking signal under
+  # `treeSitterSyntax`. A language that declares no grammar
+  # (`treeSitter = null`) or names a package that does not exist skips
+  # the lane silently, exactly like a missing tool does; which grammar
+  # a language uses is the language module's declaration, never this
+  # file's guess.
+  #
+  # The CLI is passed by absolute store path on purpose: the global
+  # tree-sitter config the user keeps for the editor may point at
+  # other parser directories, and `--lib-path` pins the exact grammar
+  # the registry was built from.
+  treeSitterCli = lib.getExe pkgs.tree-sitter;
+  treeSitterGrammarFor =
+    grammarName:
+    let
+      attr = "tree-sitter-${grammarName}";
+    in
+    if pkgs ? tree-sitter-grammars && pkgs.tree-sitter-grammars ? ${attr} then
+      pkgs.tree-sitter.withPlugins (_: [ pkgs.tree-sitter-grammars.${attr} ])
+    else
+      null;
+  withTreeSitterSyntax =
+    tooling:
+    let
+      grammarName = tooling.treeSitter or null;
+      grammar = if grammarName == null then null else treeSitterGrammarFor grammarName;
+    in
+    if grammar == null then
+      tooling
+    else
+      let
+        lane = {
+          command = [
+            treeSitterCli
+            "parse"
+            "-q"
+            "--lib-path"
+            "${grammar}/${grammarName}.so"
+            "{file}"
+          ];
+          blocking = !(tooling ? syntax) || (tooling.syntax or { }) == null;
+        };
+      in
+      if tooling ? syntax && tooling.syntax != null then
+        tooling // { treeSitterSyntax = lane // { blocking = false; }; }
+      else
+        tooling // { syntax = lane; };
   languageToolings = lib.filterAttrs (_: v: v != null) (
-    lib.mapAttrs (_: v: if v == null then null else lib.filterAttrs (n: v: v != null) v) (
-      lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages
-    )
+    lib.mapAttrs (
+      _: tooling:
+      let
+        projected =
+          if tooling == null then
+            null
+          else
+            lib.filterAttrs (n: v: v != null && n != "treeSitter") tooling;
+      in
+      if projected == null then null else withTreeSitterSyntax (projected // { treeSitter = tooling.treeSitter or null; })
+    ) (lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages)
   );
   toolingRegistry = pkgs.writeText "tooling-registry.json" (
     builtins.toJSON { languages = languageToolings; }

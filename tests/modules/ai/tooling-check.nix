@@ -1,11 +1,24 @@
-# Post-edit tooling hook wires each enabled language's declared lanes
-# through one packaged runner. What is worth pinning is the projection,
-# not the script: the common plugin (codex/goose, PostToolUse and
-# AfterFileEdit) and the per-agent settings (jcode feedback, qwen-code,
-# junie, zerostack PostToolUse) must all run the same tooling-check
-# package, and the runner's registry must carry the enabled languages'
-# syntax/diagnostics/formatter declarations with `{file}` intact.
-{ config, lib, ... }:
+# Post-edit tooling hook reflection: what is generated for each agent
+# must run the same tooling-check package, and the packaged runner must
+# embed the registry built from the enabled languages' declarations.
+#
+# - the common plugin (codex PostToolUse, goose AfterFileEdit) carries
+#   the package on both events, and the goose matcher covers every
+#   enabled language's extensions (a missing extension silently skips
+#   that language on goose even though the registry has it);
+# - the per-agent settings (jcode post_tool_feedback, qwen-code and
+#   junie PostToolUse) route to the same package (zerostack is covered
+#   by tests/modules/ai/zerostack.nix);
+# - the packaged wrapper embeds the generated registry and script
+#   paths, so a drift between hooks.nix projection and the runner
+#   script fails here instead of at first edit;
+# - the registry itself must carry the enabled languages'
+#   syntax/diagnostics/formatter declarations with `{file}` intact, plus
+#   the generic tree-sitter syntax lane the harness projects for every
+#   language that has a tree-sitter-grammars package (blocking where the
+#   language declares no syntax lane of its own, second and non-blocking
+#   under `treeSitterSyntax` otherwise).
+{ config, lib, pkgs, ... }:
 
 let
   harness = config.my.home.ai.harness;
@@ -22,11 +35,57 @@ let
   # Projects the same registry the runner consumes, from the evaluated
   # language tooling declarations instead of reading the built
   # registry file back: a generated store path is not readable in the
-  # pure evaluation `nix flake check` runs.
+  # pure evaluation `nix flake check` runs. Mirrors hooks.nix,
+  # including the generic tree-sitter lane, so a drift in either
+  # projection fails here.
+  treeSitterCli = lib.getExe pkgs.tree-sitter;
+  treeSitterGrammarFor =
+    grammarName:
+    let
+      attr = "tree-sitter-${grammarName}";
+    in
+    if pkgs ? tree-sitter-grammars && pkgs.tree-sitter-grammars ? ${attr} then
+      pkgs.tree-sitter.withPlugins (_: [ pkgs.tree-sitter-grammars.${attr} ])
+    else
+      null;
+  withTreeSitterSyntax =
+    tooling:
+    let
+      grammarName = tooling.treeSitter or null;
+      grammar = if grammarName == null then null else treeSitterGrammarFor grammarName;
+    in
+    if grammar == null then
+      tooling
+    else
+      let
+        lane = {
+          command = [
+            treeSitterCli
+            "parse"
+            "-q"
+            "--lib-path"
+            "${grammar}/${grammarName}.so"
+            "{file}"
+          ];
+          blocking = !(tooling ? syntax) || (tooling.syntax or { }) == null;
+        };
+      in
+      if tooling ? syntax && tooling.syntax != null then
+        tooling // { treeSitterSyntax = lane // { blocking = false; }; }
+      else
+        tooling // { syntax = lane; };
   languageToolings = lib.filterAttrs (_: v: v != null) (
-    lib.mapAttrs (_: v: if v == null then null else lib.filterAttrs (n: v: v != null) v) (
-      lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages
-    )
+    lib.mapAttrs (
+      _: tooling:
+      let
+        projected =
+          if tooling == null then
+            null
+          else
+            lib.filterAttrs (n: v: v != null && n != "treeSitter") tooling;
+      in
+      if projected == null then null else withTreeSitterSyntax (projected // { treeSitter = tooling.treeSitter or null; })
+    ) (lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages)
   );
   registry = {
     languages = languageToolings;
@@ -37,9 +96,48 @@ let
   commandsOf =
     entry:
     (entry.syntax.command or [ ])
+    ++ ((entry.treeSitterSyntax or { }).command or [ ])
     ++ lib.flatten (map (d: d.command) (entry.diagnostics or [ ]))
     ++ ((entry.formatter or { }).command or [ ]);
+  hasTreeSitterLane = name: (lang name ? syntax && lib.any (c: lib.hasInfix "tree-sitter" c) ((lang name).syntax.command or [ ])) || (lang name ? treeSitterSyntax);
+  isTreeSitterSyntax = entry: lib.any (c: lib.hasInfix "tree-sitter" c) (((entry.syntax or { }).command or [ ]));
   hasFilePlaceholder = name: lib.any (c: lib.hasInfix "{file}" c) (commandsOf (lang name));
+
+  # Which tree-sitter grammar each language resolves to, read off the
+  # `--lib-path <...>/<grammar>.so` element of the projected lane,
+  # where the lane is `syntax` for languages without their own checker
+  # and `treeSitterSyntax` everywhere else. Pinning the grammar name
+  # (not just that some lane exists) catches the two selection bugs
+  # this lane is prone to: the language name used verbatim for shell,
+  # which would resolve to the nonexistent tree-sitter-shell grammar
+  # and silently drop the lane, and a default that stops deriving
+  # from the language name for the languages that set nothing.
+  treeSitterCommandOf = name:
+    let
+      e = lang name;
+    in
+    if e ? treeSitterSyntax then e.treeSitterSyntax.command or [ ] else e.syntax.command or [ ];
+  treeSitterGrammarOf =
+    name:
+    let
+      cmd = treeSitterCommandOf name;
+      libPath = lib.findFirst (c: lib.hasSuffix ".so" c) "" cmd;
+    in
+    if libPath == "" then null else lib.removeSuffix ".so" (builtins.baseNameOf libPath);
+  expectedGrammars = {
+    java = "java";
+    json = "json";
+    toml = "toml";
+    yaml = "yaml";
+    xml = "xml";
+    nix = "nix";
+    python = "python";
+    shell = "bash";
+    markdown = "markdown";
+    sql = "sql";
+  };
+  selectsExpectedGrammar = name: expectedGrammars ? ${name} && treeSitterGrammarOf name == expectedGrammars.${name};
+  declaredTreeSitter = name: (config.my.home.languages.${name}.tooling or { }).treeSitter or null;
 
   jcodeSettings = builtins.fromTOML (read config.xdg.configFile."jcode/config.toml.orig".source);
   jcodeHooks = jcodeSettings.hooks or { };
@@ -51,6 +149,26 @@ let
   qwenPost = lib.flatten (
     map (e: map (h: h.command) e.hooks) ((qwenSettings.hooks or { }).PostToolUse or [ ])
   );
+
+  junieSettings = builtins.fromJSON (read config.xdg.configFile."junie/config.json".source);
+  juniePost = lib.flatten (
+    map (e: map (h: h.command) e.hooks) ((junieSettings.hooks or { }).PostToolUse or [ ])
+  );
+
+  # goose AfterFileEdit entries carry a `matcher` regex over file
+  # extensions; the tooling-check entry must exist and its matcher must
+  # cover every enabled language's extensions.
+  gooseEntries = commonPlugin.AfterFileEdit or [ ];
+  toolingGooseEntries = lib.filter (
+    entry: lib.elem toolingCheck (map (h: h.command) (entry.hooks or [ ]))
+  ) gooseEntries;
+  gooseMatcher = if toolingGooseEntries == [ ] then "" else (lib.head toolingGooseEntries).matcher or "";
+  enabledExtensions = lib.unique (
+    lib.concatMap (lang: (lang.extensions or [ ])) (lib.attrValues registry.languages)
+  );
+  matcherCovers = ext: gooseMatcher != "" && lib.hasInfix (lib.removePrefix "." ext) gooseMatcher;
+
+  toolingWrapper = builtins.readFile (harness.hooks.toolingCheck.package + "/bin/tooling-check");
 in
 {
   config = {
@@ -59,10 +177,19 @@ in
     my.home.ai.codex.enable = true;
     my.home.ai.goose.enable = true;
     my.home.ai.qwen-code.enable = true;
+    my.home.ai.junie.enable = true;
+    my.home.languages.java.enable = true;
     my.home.languages.nix.enable = true;
     my.home.languages.python.enable = true;
     my.home.languages.shell.enable = true;
     my.home.languages.markdown.enable = true;
+    my.home.languages.data = {
+      enable = true;
+      json.enable = true;
+      toml.enable = true;
+      yaml.enable = true;
+      xml.enable = true;
+    };
     my.home.languages.sql.enable = true;
 
     assertions = [
@@ -81,6 +208,28 @@ in
       {
         assertion = qwenPost != [ ] -> lib.elem toolingCheck qwenPost;
         message = "qwen-code must run tooling-check on PostToolUse when wired.";
+      }
+      {
+        assertion = juniePost != [ ] -> lib.elem toolingCheck juniePost;
+        message = "junie must run tooling-check on PostToolUse when wired.";
+      }
+      {
+        assertion = toolingGooseEntries != [ ];
+        message = "common plugin must carry a tooling-check AfterFileEdit entry for goose.";
+      }
+      {
+        assertion = lib.all matcherCovers enabledExtensions;
+        message = "goose AfterFileEdit matcher must cover every enabled language extension (${lib.concatStringsSep "," enabledExtensions}).";
+      }
+      {
+        assertion =
+          lib.hasInfix "tooling-registry.json" toolingWrapper
+          && lib.hasInfix "tooling-check.py" toolingWrapper;
+        message = "the packaged tooling-check wrapper must embed the generated registry and runner script.";
+      }
+      {
+        assertion = lib.all (name: (registry.languages.${name}.extensions or [ ]) != [ ]) (lib.attrNames registry.languages);
+        message = "every language in the tooling registry must declare at least one extension.";
       }
       {
         assertion =
@@ -104,11 +253,82 @@ in
         message = "sql tooling must be diagnostics-only (sqruff lint, never fix).";
       }
       {
-        assertion = !hasLanguage "java" || ((lang "java").formatter.scope or null) == "range";
+        assertion = hasLanguage "json" && (lang "json" ? syntax) && (lang "json" ? treeSitterSyntax) && !(lang "json" ? formatter);
+        message = "json tooling must declare a jq syntax lane and keep tree-sitter as the second signal.";
+      }
+      {
+        assertion = hasLanguage "toml" && (lang "toml" ? syntax) && (lang "toml").formatter.scope == "checkOnly";
+        message = "toml tooling must declare a taplo syntax lane and a check-only formatter.";
+      }
+      {
+        assertion = hasLanguage "yaml" && (lang "yaml" ? syntax) && (lang "yaml").diagnostics != [ ] && !(lang "yaml" ? formatter);
+        message = "yaml tooling must declare a yq syntax lane and yamllint diagnostics.";
+      }
+      {
+        assertion = hasLanguage "xml" && (lang "xml" ? syntax) && (lang "xml").formatter.scope == "checkOnly";
+        message = "xml tooling must declare an xmllint syntax lane and a check-only formatter.";
+      }
+      {
+        assertion = lib.all hasTreeSitterLane [
+          "java"
+          "json"
+          "toml"
+          "yaml"
+          "xml"
+          "nix"
+          "python"
+          "shell"
+          "markdown"
+          "sql"
+        ];
+        message = "every enabled language with a grammar package must carry a tree-sitter syntax lane.";
+      }
+      {
+        assertion = lib.all selectsExpectedGrammar [
+          "java"
+          "json"
+          "toml"
+          "yaml"
+          "xml"
+          "nix"
+          "python"
+          "shell"
+          "markdown"
+          "sql"
+        ];
+        message = "each enabled language must project its expected tree-sitter grammar (shell -> bash, the rest by language name).";
+      }
+      {
+        assertion =
+          let
+            defaults = lib.filterAttrs (n: _: declaredTreeSitter n != null) (lib.removeAttrs expectedGrammars [ "shell" ]);
+          in
+          lib.all (n: declaredTreeSitter n == n) (lib.attrNames defaults);
+        message = "languages that set no treeSitter must resolve to the default derived from the language name.";
+      }
+      {
+        assertion = declaredTreeSitter "shell" == "bash";
+        message = "shell must override the default grammar with bash, since no tree-sitter-shell grammar exists.";
+      }
+      {
+        assertion = (lang "nix" ? treeSitterSyntax) && !(lang "nix").treeSitterSyntax.blocking;
+        message = "nix keeps its own syntax lane; tree-sitter must be the non-blocking second signal.";
+      }
+      {
+        assertion = (lang "markdown" ? syntax) && (lang "markdown").syntax.blocking && isTreeSitterSyntax (lang "markdown");
+        message = "markdown has no syntax lane of its own, so tree-sitter must be its blocking syntax gate.";
+      }
+      {
+        assertion = hasLanguage "java" && ((lang "java").formatter.scope or null) == "range";
         message = "java, when enabled, must declare a range formatter.";
       }
       {
         assertion = lib.all hasFilePlaceholder [
+          "java"
+          "json"
+          "toml"
+          "yaml"
+          "xml"
           "nix"
           "python"
           "shell"

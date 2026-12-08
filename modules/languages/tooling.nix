@@ -1,97 +1,72 @@
 # Post-edit tooling declarations for every language module.
 #
-# The `tooling` option is generated for each language directory under
-# modules/languages/ (see languageNames below), so adding a language
-# folder is enough: the language module sets
-# `my.home.languages.<lang>.tooling` when enabled, the harness
-# (modules/ai/harness/hooks.nix) projects every declared (non-null)
-# tooling into the tooling-check registry, and no per-language option
-# boilerplate is needed. The editor-side LSP declarations in each
-# language module stay untouched: this registry feeds the agent hook
-# lane (syntax blocks, diagnostics and format checks after an edit),
-# not the editor.
+# Each language module declares its tree-sitter grammar explicitly
+# under `my.home.languages.<lang>.tooling.treeSitter` (grammar package
+# name; null opts out, and the harness default below derives it from
+# the language name). The harness (modules/ai/harness/hooks.nix) only
+# projects the declared lanes into the tooling-check registry and
+# builds the grammar library from the declared package; a language
+# whose declaration names a package that does not exist keeps the lane
+# out silently, exactly like a missing tool. A language that needs a
+# different grammar than its own name (shell uses the bash grammar)
+# overrides the declaration on its side instead of special-casing the
+# harness. The editor-side LSP declarations in each language module
+# stay untouched: this registry feeds the agent hook lane (syntax
+# blocks, diagnostics and format checks after an edit), not the editor.
 #
 # `{file}` in a command is replaced with the edited file's path at hook
 # time; `{start}`/`{end}` (range formatters only) become the edited line
 # range. `scope` is `range` (line ranges), `file` (whole-file rewrite) or
 # `checkOnly` (report diffs, never write); languages whose formatter
 # cannot scope a rewrite always use `checkOnly` with rewrite `checkOnly`.
+#
+# On top of each language's own `syntax` declaration the language
+# module may declare a tree-sitter grammar (`treeSitter` below); the
+# harness projects it into a generic parse lane and the runner fails
+# the file when the parse tree carries ERROR or MISSING nodes. For a
+# language with no parse-only compiler lane (Java needs a build for
+# javac, but a single file can still be checked for collapse) that
+# lane becomes the blocking syntax gate; for a language with its own
+# deterministic checker it runs as a second, non-blocking signal.
+# The default grammar name is the language name itself, so a language
+# module that sets nothing still gets the lane; set `treeSitter = null`
+# to opt out (for example a language whose files are not single files
+# a grammar can parse alone).
 
 { lib, ... }:
 
 let
+  # Built per language by the genAttrs below, so the default can name
+  # the directory being declared: a language module only overrides it
+  # when its grammar differs from its own name (shell -> bash) or when
+  # it opts out entirely. The type itself lives in tooling-type.nix so
+  # grouped modules without a directory of their own (data) can declare
+  # their child languages' tooling options from the same type.
+  toolingTypeFor = import ./tooling-type.nix { inherit lib; };
   toolingDescription = ''
-    Post-edit hook tooling (syntax, diagnostics, formatter) projected
-    into the harness tooling-check registry. Set by the language
-    module while the language is enabled; null keeps the language out
-    of the hook lane. The option is generated per language directory
-    (my.home.languages.<lang>.tooling) so it merges into the namespace
-    the language module already opens for enable etc.
+    Post-edit hook tooling (syntax, diagnostics, formatter, treeSitter)
+    projected into the harness tooling-check registry. Set by the
+    language module while the language is enabled; null keeps the
+    language out of the hook lane. The option is generated per language
+    directory (my.home.languages.<lang>.tooling) so it merges into the
+    namespace the language module already opens for enable etc.
+    Grouped modules without a directory of their own (data) declare
+    their child languages' tooling options from the same type.
   '';
-  toolingType = lib.types.submodule {
-    options = {
-      extensions = lib.mkOption {
-        type = lib.types.listOf lib.types.str;
-        description = "File extensions (with dot) the post-edit hook routes to this language.";
-      };
-      syntax = lib.mkOption {
-        type = lib.types.nullOr (lib.types.submodule {
-          options.command = lib.mkOption {
-            type = lib.types.listOf lib.types.str;
-            description = ''
-              Parse-only syntax check argv. A non-zero exit blocks the edit
-              flow. `{file}` is replaced with the edited path.
-            '';
-          };
-        });
-        default = null;
-      };
-      diagnostics = lib.mkOption {
-        type = lib.types.listOf (lib.types.submodule {
-          options.command = lib.mkOption {
-            type = lib.types.listOf lib.types.str;
-            description = "Diagnostic argv run on the edited file. `{file}` is replaced at hook time.";
-          };
-          options.severity = lib.mkOption {
-            type = lib.types.enum [ "error" "warning" ];
-            default = "warning";
-            description = "Reported severity. Diagnostics never block an edit.";
-          };
-        });
-        default = [ ];
-      };
-      formatter = lib.mkOption {
-        type = lib.types.nullOr (lib.types.submodule {
-          options.command = lib.mkOption {
-            type = lib.types.listOf lib.types.str;
-            description = ''
-              Formatter argv. `{file}` is replaced at hook time; a range
-              formatter uses the `{start}:{end}` placeholder for the
-              edited lines and reads/writes stdin/stdout.
-            '';
-          };
-          options.scope = lib.mkOption {
-            type = lib.types.enum [ "range" "file" "checkOnly" ];
-            description = "How much of the file the formatter applies to.";
-          };
-          options.rewrite = lib.mkOption {
-            type = lib.types.enum [ "rewrite" "checkOnly" ];
-            default = "checkOnly";
-            description = "Whether the hook may let the formatter write, or only report the diff.";
-          };
-        });
-        default = null;
-      };
-    };
-  };
   # One subdirectory per language under modules/languages/; a new
-  # folder gets its `tooling` option without touching this file.
-  languageNames = lib.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./.));
+  # folder gets its `tooling` option without touching this file. The
+  # grouped data languages are excluded: data declares their tooling
+  # options itself (see ./data/default.nix).
+  languageNames = lib.attrNames (
+    lib.filterAttrs (
+      name: type: type == "directory" && !(lib.elem name [ "json" "toml" "yaml" "xml" ])
+    ) (builtins.readDir ./.)
+  );
 in
 {
   options.my.home.languages = lib.genAttrs languageNames (name: {
     tooling = lib.mkOption {
-      type = lib.types.nullOr toolingType;
+      type = lib.types.nullOr (toolingTypeFor name);
       default = null;
       description = toolingDescription;
     };

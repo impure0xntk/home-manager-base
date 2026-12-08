@@ -8,6 +8,10 @@ declarations and modules/ai/harness/hooks.nix for the projection):
 - syntax failures block the PostToolUse flow (Claude/Codex dialect) and are
   reported as plain text on the goose AfterFileEdit and jcode
   post_tool_feedback channels, matching the client each dialect speaks.
+  A tree-sitter parse lane is added generically by the harness
+  projection (see modules/ai/harness/hooks.nix): it blocks only when the
+  language declares no syntax lane of its own, and reports tree-sitter
+  ERROR/MISSING nodes as a plain-text finding otherwise.
 - diagnostics and format-check findings are informational only: stderr on
   the Claude channel, stdout text on the feedback/plain channels.
 - range formatting (Java) rewrites only the edited line ranges.
@@ -27,6 +31,15 @@ import re
 import shutil
 import subprocess
 import sys
+
+# tree-sitter CLI exits non-zero on ERROR/MISSING nodes, and its
+# parse summary line names them; either signal fails the syntax lane
+# even when a wrapper masks the exit code. The harness projects the
+# CLI and the grammar libraries as absolute store paths (see
+# modules/ai/harness/hooks.nix), so the argv[0] basename identifies
+# the lane.
+TREE_SITTER_BASENAMES = ("tree-sitter",)
+TREE_SITTER_ERROR_RE = re.compile(r"\(ERROR|\(MISSING|^\s*ERROR\b", re.MULTILINE)
 
 SYNTAX_TIMEOUT_SECS = 20
 DIAG_TIMEOUT_SECS = 30
@@ -143,10 +156,11 @@ def run(argv: list[str], timeout: int, stdin_bytes: bytes | None = None):
 
 
 def output_text(result) -> str:
-    text = (result.stderr or b"").decode("utf-8", "replace") or (result.stdout or b"").decode(
-        "utf-8", "replace"
-    )
-    return text.strip()
+    # taplo --diff writes the diff to stdout but logs errors to stderr;
+    # either stream alone would hide the useful half of a failure.
+    stderr_text = (result.stderr or b"").decode("utf-8", "replace")
+    stdout_text = (result.stdout or b"").decode("utf-8", "replace")
+    return (stderr_text + stdout_text).strip() if stderr_text or stdout_text else ""
 
 
 def iter_new_strings(node):
@@ -254,13 +268,49 @@ def range_argv(template: list[str], path: str, ranges: list[tuple[int, int]]) ->
     return argv
 
 
-def check_file(path: str, entry: dict, payload: dict, failures: list[str], infos: list[str]) -> None:
+def is_tree_sitter(argv: list[str]) -> bool:
+    return bool(argv) and os.path.basename(argv[0]) in TREE_SITTER_BASENAMES
+
+
+def syntax_failed(argv: list[str], result) -> str | None:
+    """Failure detail for a syntax lane, or None when the file passed."""
+    if result is None:
+        return None
+    if is_tree_sitter(argv):
+        text = output_text(result)
+        if result.returncode != 0 or TREE_SITTER_ERROR_RE.search(text):
+            return text or f"{os.path.basename(argv[0])} exited {result.returncode}"
+        return None
+    if result.returncode != 0:
+        return output_text(result)
+    return None
+
+
+def run_syntax(command, path: str, blocking: bool, failures: list, infos: list) -> None:
+    argv = [substitute(token, path) for token in command.get("command", [])]
+    if not argv:
+        return
+    detail = syntax_failed(argv, run(argv, timeout=SYNTAX_TIMEOUT_SECS))
+    if detail is None:
+        return
+    if is_tree_sitter(argv):
+        detail = f"{path}: tree-sitter parse\n{detail}"
+    if blocking:
+        failures.append(detail[:MAX_REPORT])
+    else:
+        infos.append(detail[:MAX_REPORT])
+
+
+def check_file(
+    path: str, entry: dict, payload: dict, failures: list[str], infos: list[str]
+) -> None:
     syntax = entry.get("syntax")
     if syntax:
-        argv = [substitute(token, path) for token in syntax.get("command", [])]
-        result = run(argv, timeout=SYNTAX_TIMEOUT_SECS) if argv else None
-        if result is not None and result.returncode != 0:
-            failures.append(f"{path}\n{output_text(result)}"[:MAX_REPORT])
+        run_syntax(syntax, path, syntax.get("blocking", True), failures, infos)
+
+    tree_sitter = entry.get("treeSitterSyntax")
+    if tree_sitter:
+        run_syntax(tree_sitter, path, tree_sitter.get("blocking", False), failures, infos)
 
     for diagnostic in entry.get("diagnostics") or []:
         argv = [substitute(token, path) for token in diagnostic.get("command", [])]
