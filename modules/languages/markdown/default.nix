@@ -30,6 +30,14 @@ in
       diagnostics = [
         { command = [ "${lib.getExe pkgs.unstable.rumdl}" "check" "--config" "${rumdlConfigPath}" "{file}" ]; }
       ];
+      # rumdl's `fmt --check` reports formatting diffs without writing,
+      # mirroring the other languages' check-only formatter lanes; the
+      # diagnostics lane above covers lint rules with no autofix.
+      formatter = {
+        command = [ "${lib.getExe pkgs.unstable.rumdl}" "fmt" "--check" "--config" "${rumdlConfigPath}" "{file}" ];
+        scope = "checkOnly";
+        rewrite = "checkOnly";
+      };
     };
 
     my.home.editors.lspConfig = {

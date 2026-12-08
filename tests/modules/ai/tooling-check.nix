@@ -292,8 +292,11 @@ in
       }
       {
         assertion =
-          hasLanguage "nix" && (lang "nix" ? syntax) && ((lang "nix").formatter.scope or null) == "checkOnly";
-        message = "nix tooling must declare a parse-only syntax lane and a check-only formatter.";
+          hasLanguage "nix"
+          && (lang "nix" ? syntax)
+          && lib.any (c: lib.hasSuffix "nix-instantiate" c) (lang "nix").syntax.command
+          && ((lang "nix").formatter.scope or null) == "checkOnly";
+        message = "nix tooling must declare a nix-instantiate parse-only syntax lane (the `nix` multicall has no `instantiate` subcommand) and a check-only formatter.";
       }
       {
         assertion = hasLanguage "python" && (lang "python" ? syntax);
@@ -304,8 +307,11 @@ in
         message = "shell tooling must declare a bash -n syntax lane.";
       }
       {
-        assertion = hasLanguage "markdown" && (lang "markdown").diagnostics != [ ];
-        message = "markdown tooling must declare rumdl diagnostics.";
+        assertion =
+          hasLanguage "markdown"
+          && (lang "markdown").diagnostics != [ ]
+          && ((lang "markdown").formatter.scope or null) == "checkOnly";
+        message = "markdown tooling must declare rumdl diagnostics and a check-only rumdl fmt formatter.";
       }
       {
         assertion = hasLanguage "sql" && (lang "sql").diagnostics != [ ] && !(lang "sql" ? formatter);
@@ -334,8 +340,11 @@ in
       }
       {
         assertion =
-          hasLanguage "xml" && (lang "xml" ? syntax) && (lang "xml").formatter.scope == "checkOnly";
-        message = "xml tooling must declare an xmllint syntax lane and a check-only formatter.";
+          hasLanguage "xml"
+          && (lang "xml" ? syntax)
+          && (lang "xml").formatter.scope == "checkOnly"
+          && (lang "xml").formatter.stdoutCompare;
+        message = "xml tooling must declare an xmllint syntax lane and a stdout-compared check-only formatter (xmllint --format exits 0, so its output must be compared with the file).";
       }
       {
         # python is syntaxOnly in this test, so it carries no tree-sitter lane.

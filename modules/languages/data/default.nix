@@ -72,9 +72,13 @@ in
         extensions = [ ".xml" ];
         syntax.command = [ "${lib.getExe' pkgs.libxml2 "xmllint"}" "--noout" "{file}" ];
         formatter = {
+          # xmllint --format exits 0 on unformatted input and prints the
+          # reformatted document, so the check-only lane must compare
+          # stdout against the file (stdoutCompare) to report anything.
           command = [ "${lib.getExe' pkgs.libxml2 "xmllint"}" "--format" "--output" "-" "{file}" ];
           scope = "checkOnly";
           rewrite = "checkOnly";
+          stdoutCompare = true;
         };
       };
     };

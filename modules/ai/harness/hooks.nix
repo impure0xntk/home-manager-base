@@ -25,7 +25,7 @@
 # module), and this module only projects the enabled ones into a registry
 # JSON the runner reads. A syntax failure blocks the edit flow; diagnostics
 # and format checks are reported without blocking; only range formatters
-# (Java) rewrite, and only the edited lines. See TOOLING-DESIGN.md.
+# (Java) rewrite, and only the edited lines.
 #
 # The scripts under hooks/ are packaged here so both agent modules point at a
 # single store path. `writeShellApplication` prepends its runtimeInputs to an

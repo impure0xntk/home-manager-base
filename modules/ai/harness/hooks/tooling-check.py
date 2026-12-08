@@ -357,6 +357,24 @@ def check_file(
             if detail:
                 tool = os.path.basename(argv[0])
                 infos.append(f"{path}: {tool} format diff\n{detail}"[:MAX_REPORT])
+        elif result is not None and result.stdout:
+            # xmllint --format always exits 0 and prints the formatted
+            # document; a check-only lane can only tell formatted from
+            # unformatted by comparing that output with the file. The
+            # declared stdout marker keeps this comparison scoped to
+            # xmllint-shaped lanes instead of every check-only formatter.
+            if formatter.get("stdoutCompare"):
+                try:
+                    original = open(path, "rb").read()
+                except OSError:
+                    original = None
+                if original is not None and result.stdout != original:
+                    tool = os.path.basename(argv[0])
+                    infos.append(
+                        f"{path}: {tool} format diff\n"
+                        f"formatted output differs from {path} "
+                        f"({len(result.stdout)} bytes vs {len(original)} bytes)"[:MAX_REPORT]
+                    )
 
 
 def main() -> int:

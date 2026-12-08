@@ -101,6 +101,18 @@ lib.types.submodule {
             ];
             description = "How much of the file the formatter applies to.";
           };
+          options.stdoutCompare = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = ''
+              Whether a check-only formatter is judged by comparing its
+              stdout with the file instead of its exit code. For tools
+              that always exit 0 and print the reformatted document
+              (xmllint --format --output -): differing stdout means the
+              file is not formatted. The runner only takes this branch
+              when the formatter exited 0 with output on stdout.
+            '';
+          };
           options.rewrite = lib.mkOption {
             type = lib.types.enum [
               "rewrite"

@@ -42,7 +42,10 @@ in
   config = lib.mkIf cfg.enable {
     my.home.languages.nix.tooling = {
       extensions = [ ".nix" ];
-      syntax.command = [ "${lib.getExe pkgs.nix}" "instantiate" "--parse" "{file}" ];
+      # `nix-instantiate` is the standalone parse-only binary; the `nix'
+      # multicall has no `instantiate` subcommand and exits 1 on every
+      # file, which made this lane block all nix edits unconditionally.
+      syntax.command = [ "${lib.getExe' pkgs.nix "nix-instantiate"}" "--parse" "{file}" ];
       diagnostics = [
         { command = [ "${lib.getExe statix}" "check" "{file}" ]; }
       ];

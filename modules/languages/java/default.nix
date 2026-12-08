@@ -126,7 +126,7 @@ in {
       # Stop-gate concern.
       diagnostics = [
         {
-          command = [ "${lib.getExe pmd}" "check" "--file" "{file}" "--rulesets" "category/java/bestpractices.xml" "--format" "text" ];
+          command = [ "${lib.getExe pmd}" "check" "{file}" "-R" "category/java/bestpractices.xml" "-f" "text" ];
           severity = "error";
         }
       ];
