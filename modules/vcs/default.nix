@@ -132,6 +132,6 @@ in {
   programs.bash.shellAliases = shellAliases;
 
   programs.fish.interactiveShellInit = ''
-    cat ${pkgs.my.git-gtr}/share/git-gtr/completions/gtr.fish | source
+    cat ${pkgs.my.git-gtr}/share/git-gtr/completions/git-gtr.fish | source
   '';
 }
