@@ -74,6 +74,7 @@ in
       nix-tree
       nvd
       nurl
+      hydra-check
     ];
 
     programs.nh = {
