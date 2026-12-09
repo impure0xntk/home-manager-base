@@ -178,6 +178,13 @@ let
         command = mcpfsCommand;
         timeout = config.my.home.mcp.mcpfs.waitSeconds + 30;
       }
+    ]
+    ++ lib.optionals harness.enable [
+      {
+        type = "command";
+        command = lib.getExe harness.hooks.dtree.package;
+        timeout = 10;
+      }
     ];
 
   preToolHooks =

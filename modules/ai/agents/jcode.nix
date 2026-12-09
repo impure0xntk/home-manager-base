@@ -157,13 +157,15 @@ let
   # either is off; the script itself also stays silent without a mount.
   mcpfsCommand = harness.hooks.mcpfsTools.command;
   mcpfsEnabled = mcpfsCommand != "";
+  dtreeCommand = lib.getExe harness.hooks.dtree.package;
 
   harnessHooks = lib.optionalAttrs harness.enable {
     hooks = {
       session_start = [
         "${harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet"
       ]
-      ++ lib.optionals mcpfsEnabled [ mcpfsCommand ];
+      ++ lib.optionals mcpfsEnabled [ mcpfsCommand ]
+      ++ [ dtreeCommand ];
       pre_tool = lib.optionals (harness.sandbox.enable) [
         "${lib.getExe jcodePreTool} ${lib.getExe harness.hooks.fenceAudit.package}"
       ];

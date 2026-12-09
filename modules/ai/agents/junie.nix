@@ -61,6 +61,17 @@ let
           }
         ];
       }
+    ]
+    ++ [
+      {
+        hooks = [
+          {
+            type = "command";
+            command = lib.getExe harness.hooks.dtree.package;
+            timeout = 10;
+          }
+        ];
+      }
     ];
     PreToolUse = [
       # Junie matches `PreToolUse` against the tool name the model sees, and
