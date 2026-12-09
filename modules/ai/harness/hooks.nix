@@ -20,10 +20,13 @@
 # stdout stays empty and the session is unaffected.
 #
 # dtree joins SessionStart on the same terms: it prints a depth-3
-# compressed directory tree of the session's repo (git ls-files, so
-# submodules stay named and untracked noise stays out) with per-directory
-# last-commit annotations and a co-change coupling section (git log), so
-# agents start knowing both the layout and which areas move together.
+# compressed directory tree of the session's repo (git ls-files,
+# expanding submodule internals recursively and skipping
+# uninitialized ones, untracked noise stays out) with per-directory
+# last-commit annotations and a co-change coupling section
+# (git log per repo, root and submodules), so agents start knowing
+# both the layout, including files hidden behind a gitlink, and
+# which areas move together.
 # Outside a git tree it prints nothing and exits 0, so the hook never
 # stalls or fails a session over a missing tree.
 #
@@ -54,10 +57,15 @@ let
   # agents start knowing where things live without a first `ls`/`tree`.
   # Depth 3 stays near 40 lines on this repo while still naming the
   # machines/profiles/modules layer; deeper trees repeat what codegraph
-  # answers on demand. --history adds per-directory last-commit
-  # annotations and a co-change coupling section over the last 200
-  # commits (about 70 lines / 6 KB here, ~0.1 s), so hot areas and
-  # files that move together are visible without reading any file.
+  # answers on demand. Submodule internals are expanded recursively
+  # (uninitialized submodules show only their gitlink), so files behind
+  # a gitlink are visible at the same depth. --history adds
+  # per-directory last-commit annotations and a co-change coupling
+  # section over the last 200 commits per repo (root + submodules,
+  # paths rebased onto the root space, submodule evidence prefixed
+  # `<submodule>@`, repeated commits collapsed to `^<sha>`; about
+  # 180 lines / 15 KB here, ~0.3 s), so hot areas
+  # and files that move together are visible without reading any file.
   # The wrapper drains stdin (the hook payload) and never fails the
   # session: a non-git cwd prints nothing and a git failure exits 0
   # with empty stdout, mirroring refresh-index/mcpfs-tools.
@@ -204,13 +212,16 @@ in
         defaultText = lib.literalExpression ''pkgs.writeShellApplication { name = "dtree"; ... }'';
         description = ''
           SessionStart hook that prints a depth-3 compressed directory
-          tree (from `git ls-files`, submodules named) of the session's
-          repo with per-directory last-commit annotations and a
-          co-change coupling section (from `git log`), wrapped in a
-          legend code block, so agents start knowing the layout and
-          which areas move together. Drains the hook payload on stdin
-          and exits 0 with empty stdout outside a git tree, so it
-          never stalls or fails a session.
+          tree (from `git ls-files`, submodule internals expanded
+          recursively, uninitialized submodules shown as gitlinks only)
+          of the session's repo with per-directory last-commit
+          annotations and a co-change coupling section (from `git log`
+          per repo, root and submodules), wrapped in a legend code
+          block, so agents start knowing the layout, including files
+          hidden behind a gitlink, and which areas move together.
+          Drains the hook payload on stdin and exits 0 with empty
+          stdout outside a git tree, so it never stalls or fails a
+          session.
         '';
       };
     };

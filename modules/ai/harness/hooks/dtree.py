@@ -15,10 +15,16 @@ each of which requires no project-specific tuning:
   1. Directory tree + extension summary
      Cheap structural skeleton. Direct files are counted per extension;
      1-2 files are named explicitly; submodules are always named because
-     they are meaningful boundaries.
+     they are meaningful boundaries. Submodule internals are explored
+     recursively so that files hidden behind a gitlink are visible.
 
   2. Last-commit annotation per directory
      Answers "is this area hot right now?" without reading any file.
+     For directories inside a submodule, the submodule's own history is
+     queried, and the annotation is prefixed with `<submodule>@` so the
+     origin repository is unambiguous. The first occurrence of a commit
+     is shown in full; later occurrences are collapsed to `^<sha>` to
+     avoid repeating long subjects.
 
   3. Co-change coupling (optional, on by default with --history)
      Pairs of files that tend to change together reveal hidden
@@ -83,10 +89,22 @@ each of which requires no project-specific tuning:
      when the co-change list would be dominated by mechanical updates
      even after attenuation.
 
+     Note: co-change is computed from the root repository's `git log`
+     and, recursively, from each submodule's own `git log`. Paths from
+     submodules are rebased onto the root path space (e.g. a file
+     `pkgs/foo/default.nix` inside `submodules/nix-pkgs` is reported as
+     `submodules/nix-pkgs/pkgs/foo/default.nix`). Evidence strings for
+     submodule pairs are prefixed with `<submodule>@` so the origin
+     repository is unambiguous. Submodules that are uninitialized (no
+     .git inside) are skipped silently.
+
   4. Evidence annotation
      For each reported pair, the subject of the most recent commit that
      *contributed to the pair's co-change count* is attached as a
-     one-line hint. This is distinct from "the most recent commit that
+     one-line hint. The first occurrence of a commit is shown in full;
+     later occurrences are collapsed to `^<sha>`, sharing the same
+     registry as the tree annotations.
+     This is distinct from "the most recent commit that
      happened to touch both files": the latter can pick up unrelated
      changes, while the former explains why the pair is reported at
      all. The evidence is collected during the same pass that builds
@@ -100,6 +118,15 @@ each of which requires no project-specific tuning:
      `--exclude` remains the only project-specific escape hatch and is
      optional. Everything else is designed to work unmodified on any
      repository.
+
+  6. Submodule internals
+     Gitlinks (mode 160000) are expanded by running `git ls-files -s`
+     inside each submodule and merging the result into the same tree.
+     Exploration is recursive: submodules inside submodules are also
+     expanded. Uninitialized submodules (empty directory, no .git) are
+     skipped silently; only the gitlink path itself remains visible,
+     which matches the pre-expansion behavior. Exclusions apply to
+     submodule paths and to files inside them.
 
 The output is deliberately line-oriented and comment-prefixed so that
 it can be pasted into a prompt without breaking downstream parsers.
@@ -134,7 +161,7 @@ options:
     --cochange-min F    Minimum blended score to report (default: 0.05)
     --cochange-top N    Max co-change pairs to report (default: 10)
     --history-depth N   Depth of dirs to annotate (default: 2)
-    --history-commits N Commits scanned for co-change (default: 200)
+    --history-commits N Commits scanned for co-change per repo (default: 200)
 
 Examples:
     python dtree.py 2
@@ -211,7 +238,7 @@ parser.add_argument(
     type=int,
     default=200,
     metavar="N",
-    help="number of commits scanned for co-change (default: 200)",
+    help="number of commits scanned for co-change per repo (default: 200)",
 )
 args = parser.parse_args()
 
@@ -226,6 +253,30 @@ history_depth = args.history_depth
 history_commits = args.history_commits
 
 
+# Registry shared by tree annotations and co-change evidence: a commit
+# shown in full once is thereafter referred to as `^<sha>`.
+_commit_full_printed: set[str] = set()
+
+
+def _commit_ref(sha: str, date: str, subject: str) -> str:
+    """
+    Return a compact reference for a commit.
+
+    The first occurrence of `sha` in the output is rendered in full as
+    `<sha> <date> <subject>` (date omitted when empty). Later
+    occurrences are collapsed to `^<sha>`, which points back to the
+    first occurrence in the same output. `sha` may carry a
+    `<submodule>@` prefix; the anchor preserves it so submodule commits
+    with coincidentally equal short hashes remain distinguishable.
+    """
+    if sha in _commit_full_printed:
+        return f"^{sha}"
+    _commit_full_printed.add(sha)
+    if date:
+        return f"{sha} {date} {subject}"
+    return f"{sha} {subject}" if subject else sha
+
+
 def is_excluded(path: str) -> bool:
     """Return True if any path component matches an exclude pattern."""
     for p in path.split("/"):
@@ -235,32 +286,100 @@ def is_excluded(path: str) -> bool:
     return False
 
 
-# ---- Build tree from git ls-files -s ----
-ls_out = subprocess.run(
-    ["git", "ls-files", "-s"], capture_output=True, text=True, check=True
-).stdout.splitlines()
+# ---- Collect entries from a repo (root or submodule) ----
+def collect_entries(prefix: str) -> list[tuple[str, str, bool]]:
+    """
+    Run `git ls-files -s` in the repo at `prefix` ('' means root) and
+    return [(full_path, mode, is_gitlink), ...]. Returns an empty list
+    when the submodule is uninitialized or git fails.
+    """
+    cmd = ["git"]
+    if prefix:
+        cmd += ["-C", prefix]
+    cmd += ["ls-files", "-s"]
+    try:
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, check=True
+        ).stdout.splitlines()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return []
 
+    entries = []
+    for line in out:
+        meta, _, p = line.partition("\t")
+        mode = meta.split()[0] if meta else ""
+        full = f"{prefix}/{p}" if prefix else p
+        entries.append((full, mode, mode == "160000"))
+    return entries
+
+
+# ---- Build tree from git ls-files -s, expanding submodules ----
 tree: dict = {}
 file_entries: dict[str, list] = defaultdict(list)
 gitlink_paths: set[str] = set()
+visited_submodules: set[str] = set()
+# Ordered list of (repo_prefix, display_prefix) used for history mining.
+# The root repo is represented by ("", "").
+# display_prefix is used to prefix evidence and last-commit annotations;
+# it is non-empty for submodules so the origin is unambiguous.
+repo_prefixes: list[tuple[str, str]] = [("", "")]
 
-for line in ls_out:
-    meta, _, p = line.partition("\t")
-    mode = meta.split()[0] if meta else ""
-    is_gitlink = mode == "160000"
 
-    if is_excluded(p):
+def merge_entries(entries: list[tuple[str, str, bool]]) -> None:
+    """Merge entries into the global tree / file_entries / gitlink_paths."""
+    for full_path, mode, is_gitlink in entries:
+        if is_excluded(full_path):
+            continue
+        if is_gitlink:
+            gitlink_paths.add(full_path)
+        parts = full_path.split("/")
+        node = tree
+        for d in parts[:-1]:
+            node = node.setdefault(d, {})
+        parent = "/".join(parts[:-1])
+        fname = parts[-1]
+        ext = fname.rsplit(".", 1)[-1] if "." in fname and not is_gitlink else ""
+        file_entries[parent].append((fname, ext, is_gitlink))
+
+
+# Root repo first
+merge_entries(collect_entries(""))
+
+# Then expand submodules breadth-first, skipping already-visited ones.
+# A gitlink path is added to visited_submodules *before* its contents are
+# collected, which prevents infinite recursion if a submodule somehow
+# points back at an ancestor. Submodules nested inside submodules are
+# pushed onto the same queue.
+queue: list[str] = sorted(p for p in gitlink_paths if p not in visited_submodules)
+while queue:
+    sub = queue.pop(0)
+    if sub in visited_submodules:
         continue
-    if is_gitlink:
-        gitlink_paths.add(p)
-    parts = p.split("/")
-    node = tree
-    for d in parts[:-1]:
-        node = node.setdefault(d, {})
-    parent = "/".join(parts[:-1])
-    fname = parts[-1]
-    ext = fname.rsplit(".", 1)[-1] if "." in fname and not is_gitlink else ""
-    file_entries[parent].append((fname, ext, is_gitlink))
+    visited_submodules.add(sub)
+    sub_entries = collect_entries(sub)
+    if sub_entries:
+        # Only register repos that actually have a readable history.
+        repo_prefixes.append((sub, sub))
+    merge_entries(sub_entries)
+    for full_path, _, is_gitlink in sub_entries:
+        if is_gitlink and full_path not in visited_submodules:
+            queue.append(full_path)
+
+
+def owner_repo(path: str) -> tuple[str, str]:
+    """
+    Return (repo_prefix, rel_path) for the repository that owns `path`.
+    The longest matching submodule prefix wins; otherwise the root repo
+    owns the path. `rel_path` is the path relative to that repository.
+    """
+    best = ""
+    for sub, _ in repo_prefixes[1:]:
+        if (path == sub or path.startswith(sub + "/")) and len(sub) > len(best):
+            best = sub
+    if best:
+        rel = path[len(best) + 1 :] if path.startswith(best + "/") else ""
+        return best, rel
+    return "", path
 
 
 def ext_summary(entries: list) -> str:
@@ -283,44 +402,74 @@ def ext_summary(entries: list) -> str:
 
 
 # ---- History helpers (only run when --history) ----
-def git(*cmd: str) -> str:
+def git(*cmd: str, cwd: str | None = None) -> str:
     """Run a git command, return stdout. Empty string on failure."""
     try:
         return subprocess.run(
-            ["git", *cmd], capture_output=True, text=True, check=True
+            ["git", *cmd], capture_output=True, text=True, check=True, cwd=cwd
         ).stdout
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, FileNotFoundError):
         return ""
 
 
-def last_commit_per_dir() -> dict[str, str]:
-    """Map directory path -> short one-line summary of most recent commit."""
+def last_commit_per_dir() -> dict[str, tuple[str, str, str]]:
+    """
+    Map directory path -> (sha, date, subject) of the most recent commit.
+
+    For a directory inside a submodule, the submodule's own history is
+    queried and the sha is prefixed with `<submodule>@`. For a
+    directory in the root repo, the root history is queried (no prefix).
+    The prefix disambiguates which repository the commit belongs to,
+    since submodule SHAs live in a different object store. The caller
+    (`emit`) collapses repeated commits to `^<sha>` via `_commit_ref`.
+
+    The scan depth is `max(history_depth, min(depth_limit, 5))` so that
+    directories displayed by emit() get their own history even when the
+    user asked for a deeper tree than history_depth. The hard cap at 5
+    keeps the number of `git log -1` calls bounded.
+    """
     if not show_history:
         return {}
     dirs: list[str] = []
+    scan_depth = max(history_depth, min(depth_limit, 5))
+
+    dirs.append("")
 
     def walk(node: dict, prefix: str, depth: int):
         for name in sorted(node):
             abs_path = f"{prefix}{name}"
             d = depth + 1
-            if d <= history_depth:
+            if d <= scan_depth:
                 dirs.append(abs_path)
             walk(node[name], abs_path + "/", d)
 
     walk(tree, "", 0)
 
-    result: dict[str, str] = {}
+    result: dict[str, tuple[str, str, str]] = {}
     for d in dirs:
+        owner, rel = owner_repo(d)
+        # `rel` is "" when d is exactly a submodule root; in that case
+        # query the submodule repo itself rather than its parent.
+        path_arg = f"{rel}/" if rel else "."
         out = git(
             "log",
             "-1",
             "--format=%h %ad %s",
             "--date=short",
             "--",
-            f"{d}/",
+            path_arg,
+            cwd=owner if owner else None,
         ).strip()
-        if out:
-            result[d] = out
+        if not out:
+            continue
+        parts = out.split(" ", 2)
+        sha = parts[0]
+        date = parts[1] if len(parts) > 1 else ""
+        subject = parts[2] if len(parts) > 2 else ""
+        if owner:
+            # Prefix with the submodule path so the SHA is unambiguous.
+            sha = f"{owner}@{sha}"
+        result[d] = (sha, date, subject)
     return result
 
 
@@ -352,9 +501,84 @@ _POINTER_BOTH = 0.5  # both sides pointer-like
 _POINTER_ONE = 0.5**0.5  # one side pointer-like (~0.707)
 
 
+def _scan_repo(
+    repo_prefix: str,
+    pair_counter: Counter,
+    raw_counter: Counter,
+    file_counts: Counter,
+    commits_per_pair: dict,
+    pair_last_evidence: dict,
+) -> int:
+    """
+    Scan the last `history_commits` commits of one repo (root or
+    submodule) and accumulate co-change counters. Paths from submodules
+    are rebased onto the root path space. Evidence for submodule pairs
+    is prefixed with `<submodule>@` so the origin repo is unambiguous.
+
+    Returns the number of bulk commits skipped.
+    """
+    out = git(
+        "log",
+        f"-{history_commits}",
+        "--name-only",
+        "--pretty=format:__COMMIT__%H\t%s",
+        cwd=repo_prefix if repo_prefix else None,
+    )
+    if not out:
+        return 0
+
+    skipped_bulk = 0
+    current_files: list[str] = []
+    current_subject = ""
+    current_sha = ""
+    evidence_prefix = f"{repo_prefix}@" if repo_prefix else ""
+
+    def flush():
+        nonlocal skipped_bulk
+        raw_files = {f for f in current_files if f}
+        if len(raw_files) < 2:
+            return
+        if len(raw_files) > _BULK_FILES:
+            skipped_bulk += 1
+            return
+        # Rebase submodule paths onto the root path space and apply
+        # exclusions on the rebased form.
+        files = sorted(
+            f"{repo_prefix}/{f}" if repo_prefix else f
+            for f in raw_files
+            if not is_excluded(f"{repo_prefix}/{f}" if repo_prefix else f)
+        )
+        if len(files) < 2:
+            return
+        weight = _BUGFIX_WEIGHT if _is_bugfix(current_subject) else 1.0
+        for a, b in combinations(files, 2):
+            pair_counter[(a, b)] += weight
+            raw_counter[(a, b)] += 1
+            file_counts[a] += weight
+            file_counts[b] += weight
+            commits_per_pair[(a, b)].add((repo_prefix, current_sha))
+            if (a, b) not in pair_last_evidence:
+                pair_last_evidence[(a, b)] = (
+                    f"{evidence_prefix}{current_sha}",
+                    current_subject,
+                )
+
+    for line in out.splitlines():
+        if line.startswith("__COMMIT__"):
+            flush()
+            current_files = []
+            header = line[len("__COMMIT__") :]
+            current_sha, _, current_subject = header.partition("\t")
+        elif line.strip():
+            current_files.append(line.strip())
+    flush()
+    return skipped_bulk
+
+
 def cochange_pairs() -> list[tuple[float, int, int, str, str, str]]:
     """
-    Extract co-change pairs from the last `history_commits` commits.
+    Extract co-change pairs from the last `history_commits` commits of
+    the root repo and of each initialized submodule, then merge them.
 
     Returns [(score, count, distinct_commits, file_a, file_b, evidence), ...]
     sorted by score desc, filtered by cochange_min and cochange_top.
@@ -368,67 +592,39 @@ def cochange_pairs() -> list[tuple[float, int, int, str, str, str]]:
         else 1.0
 
     Pairs with fewer than 2 distinct commits are dropped entirely.
+    Distinct commits are counted per (repo, sha) so that two different
+    repos reusing the same short sha are not conflated.
 
     Evidence is the sha+subject of the most recent commit that actually
     contributed to the pair's co-change count, collected during the same
-    pass as the counters (no extra git calls).
+    pass as the counters (no extra git calls). For submodule pairs the
+    sha is prefixed with the submodule path and '@'.
 
-    Returns an empty list when --no-cochange is given, so callers do not
-    need to check the flag themselves.
+    Returns an empty list when --no-cochange is given.
     """
     if not show_history or not show_cochange:
         return []
 
-    out = git(
-        "log",
-        f"-{history_commits}",
-        "--name-only",
-        "--pretty=format:__COMMIT__%H\t%s",
-    )
-    if not out:
-        return []
-
-    pair_counter: Counter = Counter()  # weighted count
-    raw_counter: Counter = Counter()  # unweighted count
-    file_counts: Counter = Counter()  # weighted marginal
+    pair_counter: Counter = Counter()
+    raw_counter: Counter = Counter()
+    file_counts: Counter = Counter()
     commits_per_pair: dict[tuple[str, str], set] = defaultdict(set)
     pair_last_evidence: dict[tuple[str, str], tuple[str, str]] = {}
-    current_files: list[str] = []
-    current_subject = ""
-    current_sha = ""
-    skipped_bulk = 0
 
-    def flush():
-        nonlocal skipped_bulk
-        files = sorted({f for f in current_files if f and not is_excluded(f)})
-        if len(files) < 2:
-            return
-        if len(files) > _BULK_FILES:
-            skipped_bulk += 1
-            return
-        weight = _BUGFIX_WEIGHT if _is_bugfix(current_subject) else 1.0
-        for a, b in combinations(files, 2):
-            pair_counter[(a, b)] += weight
-            raw_counter[(a, b)] += 1
-            file_counts[a] += weight
-            file_counts[b] += weight
-            commits_per_pair[(a, b)].add(current_sha)
-            if (a, b) not in pair_last_evidence:
-                pair_last_evidence[(a, b)] = (current_sha, current_subject)
+    total_skipped = 0
+    for repo_prefix, _ in repo_prefixes:
+        total_skipped += _scan_repo(
+            repo_prefix,
+            pair_counter,
+            raw_counter,
+            file_counts,
+            commits_per_pair,
+            pair_last_evidence,
+        )
 
-    for line in out.splitlines():
-        if line.startswith("__COMMIT__"):
-            flush()
-            current_files = []
-            header = line[len("__COMMIT__") :]
-            current_sha, _, current_subject = header.partition("\t")
-        elif line.strip():
-            current_files.append(line.strip())
-    flush()
-
-    if skipped_bulk:
+    if total_skipped:
         print(
-            f"# (skipped {skipped_bulk} bulk commits touching > {_BULK_FILES} files)",
+            f"# (skipped {total_skipped} bulk commits touching > {_BULK_FILES} files)",
             file=sys.stderr,
         )
 
@@ -463,7 +659,16 @@ def cochange_pairs() -> list[tuple[float, int, int, str, str, str]]:
     result = []
     for score, n, n_commits, a, b in items:
         sha, subject = pair_last_evidence.get((a, b), ("", ""))
-        evidence = f"{sha[:7]} {subject}" if sha else ""
+        if sha:
+            # sha may carry a "<submodule>@" prefix; shorten only the hash part
+            if "@" in sha:
+                prefix, _, digest = sha.partition("@")
+                short = f"{prefix}@{digest[:7]}"
+            else:
+                short = sha[:7]
+            evidence = _commit_ref(short, "", subject)
+        else:
+            evidence = ""
         result.append((score, n, n_commits, a, b, evidence))
     return result
 
@@ -474,28 +679,51 @@ def emit(
     depth: int = 0,
     indent: int = 0,
     last_commits: dict | None = None,
+    is_root: bool = False,
 ):
     last_commits = last_commits or {}
+
+    if is_root:
+        root_summary = ext_summary(file_entries.get("", []))
+        root_note = ""
+        if show_history and last_commits.get(""):
+            sha, date, subject = last_commits[""]
+            root_note = f"  (last: {_commit_ref(sha, date, subject)})"
+        if root_summary or root_note:
+            print(f"./{root_summary}{root_note}")
     for name in sorted(node):
         child = node[name]
         rel = name
         cur_depth = depth + 1
-        while len(child) == 1:
+        abs_path = f"{prefix}{rel}"
+        # Collapse single-child chains only while the current node has
+        # no direct files. A node with direct files must keep its own
+        # line so the [*.ext×n] summary is not silently dropped.
+        while len(child) == 1 and not file_entries.get(abs_path):
             k = next(iter(child))
             child = child[k]
             rel += "/" + k
             cur_depth += 1
+            abs_path = f"{prefix}{rel}"
 
-        abs_path = f"{prefix}{rel}"
         summary = ext_summary(file_entries.get(abs_path, []))
         pad = "  " * indent
 
         note = ""
         if show_history:
-            first = abs_path.split("/")[0]
-            info = last_commits.get(abs_path) or last_commits.get(first)
+            info = last_commits.get(abs_path)
+            if not info:
+                owner, _ = owner_repo(abs_path)
+                ancestor = abs_path
+                while "/" in ancestor:
+                    ancestor = ancestor.rsplit("/", 1)[0]
+                    if last_commits.get(ancestor):
+                        if owner_repo(ancestor)[0] == owner:
+                            info = last_commits[ancestor]
+                        break
             if info:
-                note = f"  (last: {info})"
+                sha, date, subject = info
+                note = f"  (last: {_commit_ref(sha, date, subject)})"
 
         if cur_depth > depth_limit and child:
             n = len(child)
@@ -519,38 +747,34 @@ last_commits = last_commit_per_dir() if show_history else {}
 
 if show_legend:
     legend = [
-        "# dirs end with '/'",
-        "# [*.ext×n] = direct file counts; few files are named",
-        "# name (submodule) = git submodule",
-        "# a/b/ = collapsed single-child chain (may span depth limit)",
-        "# ... = truncated at depth limit",
+        "# source: git ls-files (tracked files only; untracked are absent)",
+        "# dirs end with '/'; [*.ext×n] = direct file counts (few files named)",
+        "# name (submodule) = git submodule; internals expanded recursively",
+        "# a/b/ = collapsed single-child chain; ... = truncated at depth limit",
         f"# depth_limit={depth_limit}",
     ]
     if excludes:
         legend.append(f"# exclude={','.join(excludes)}")
     if show_history:
         legend.append(
-            "# (last: <sha> <date> <subject>) = most recent commit touching that dir"
+            "# (last: <sha> <date> <subject>) = newest commit touching that dir;"
+            " ^<sha> = same commit shown in full earlier"
         )
         if show_cochange:
             legend.append(
-                f"# co-change score >= {cochange_min:.2f} over last "
-                f"{history_commits} commits"
+                f"# co-change: score >= {cochange_min:.2f} over last "
+                f"{history_commits} commits per repo; "
+                "jaccard × same_dir × spread × pointer (bug-fix 2x, "
+                f"<{_MIN_COMMITS} commits dropped, bulk skipped)"
             )
             legend.append(
-                "# score = jaccard * same_dir_bonus * spread * pointer; "
-                "bug-fix commits weighted 2x; "
-                f"pairs with < {_MIN_COMMITS} commits dropped; "
-                "pointer pairs attenuated (both=0.5, one=~0.71); "
-                "bulk commits skipped"
-            )
-            legend.append(
-                "# evidence = most recent commit that contributed to the pair's count"
+                "# evidence: commit that contributed to the pair's count"
+                " (^<sha> = shown in full earlier)"
             )
     print("\n".join(legend))
     print("```")
 
-emit(tree, last_commits=last_commits)
+emit(tree, last_commits=last_commits, is_root=True)
 
 if show_history and show_cochange:
     pairs = cochange_pairs()
@@ -558,7 +782,7 @@ if show_history and show_cochange:
         print()
         print(
             f"# ---- co-change coupling (score >= {cochange_min:.2f} "
-            f"over last {history_commits} commits) ----"
+            f"over last {history_commits} commits per repo) ----"
         )
         for score, n, commits, a, b, evidence in pairs:
             print(f"# {score:.2f}  ({n}x over {commits} commits)  {a}  <->  {b}")
