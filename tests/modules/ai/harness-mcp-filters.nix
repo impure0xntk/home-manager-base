@@ -1,7 +1,12 @@
+# The filters are a property of the declaration, not of the transport, so
+# this test reads the compressor vector from `mcp.args` instead of from the
+# `mcpServers` entry: the combined check enables mcpfs, which drops that entry
+# because the same backends become mounts, and `mcp.args` is the projection
+# that survives both.
 { config, lib, ... }:
 
 let
-  compressedArgs = config.my.home.ai.harness.mcpServers.${config.my.home.ai.harness.mcp.name}.args;
+  compressedArgs = config.my.home.ai.harness.mcp.args;
 in
 {
   config = {

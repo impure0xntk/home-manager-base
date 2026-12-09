@@ -76,6 +76,23 @@ in
         message = "Default agentsMd must teach the mcpfs mount root, per-tool --help, the server_get_tool_schema fallback, and stdin over file-path arguments.";
       }
       {
+        # With mcpfs on, the mount is the access path for both surfaces:
+        # no agent registers an MCP server for the hub groups or for the
+        # harness core backends. The core backends are mounted under
+        # `core-<tool>/` instead, and the shared SessionStart command
+        # enumerates hub and core mounts alike.
+        assertion =
+          !lib.hasInfix "MCP tools behind mcp-compressor" agentsMdText
+          && config.my.home.ai.harness.mcpServers == { }
+          && services ? "mcpfs-mount-core-codegraph"
+          && lib.hasInfix "core-codegraph" (
+            lib.concatStringsSep " " ((services.mcpfs-mount-core-codegraph or { }).Service.ExecStart or [ ])
+          )
+          && lib.hasInfix "core-codegraph" config.my.home.ai.harness.hooks.mcpfsTools.command
+          && lib.hasInfix "core-<tool>" agentsMdText;
+        message = "With mcpfs on, no MCP server is registered for hub or core tools; core backends are mounted under core-<tool>/ and enumerated by the shared hook command.";
+      }
+      {
         # The script itself is the unit under test: pin the behaviours the
         # SessionStart injection relies on (stdin drained so the agent's
         # write cannot block, a bounded wait for the mount, the

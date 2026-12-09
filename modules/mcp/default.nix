@@ -8,5 +8,6 @@
   imports = [
     ./hub.nix
     ./mcpfs.nix
+    ./mcpfs-mount.nix
   ];
 }

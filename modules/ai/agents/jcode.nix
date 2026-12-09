@@ -155,14 +155,8 @@ let
   # The mcpfs tool-list hook, spliced into session_start under the same
   # condition the mount service exists (hub on, mcpfs on). Empty when
   # either is off; the script itself also stays silent without a mount.
-  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
-  mcpfsCommand =
-    if mcpfsEnabled then
-      "${harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
-        lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
-      }"
-    else
-      "";
+  mcpfsCommand = harness.hooks.mcpfsTools.command;
+  mcpfsEnabled = mcpfsCommand != "";
 
   harnessHooks = lib.optionalAttrs harness.enable {
     hooks = {

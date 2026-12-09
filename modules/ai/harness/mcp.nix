@@ -25,6 +25,15 @@ let
   harness = config.my.home.ai.harness;
   cfg = harness.mcp;
 
+  # With mcpfs on, the same stdio backends are mounted as files under the
+  # mcpfs root instead of registered as MCP servers, so the projection
+  # below stays empty and no agent registers the multiplexed compressor
+  # entry. This module is the publisher: it hands each enabled backend
+  # to the generic mount method (modules/mcp/mcpfs-mount.nix) under
+  # `core-<tool>/` via `coreMounts`. Toggling mcpfs off restores the
+  # registration and drops the mounts.
+  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
+
   # Tools without an MCP surface (rtk) declare `mcpServer = null`.
   toolMcpServers = lib.filterAttrs (_: mcp: mcp != null) (
     lib.mapAttrs (_: tool: tool.mcpServer) harness.codingAgentTools
@@ -81,6 +90,47 @@ let
   excludeToolArgs = toolFilterArgs "--exclude-tools" "excludeTools";
 
   timeout = lib.foldl' (acc: mcp: lib.max acc mcp.timeout) 0 (lib.attrValues enabledMcpServers);
+
+  # Mount wrapper builder for plain stdio servers, from the generic
+  # mcpfs mount method. The mount root is read from the readOnly option
+  # in modules/mcp/mcpfs.nix so the wrapper's default mountpoint cannot
+  # drift from the service, prompt and sandbox paths.
+  mountScriptHelper = import ../../mcp/mount-script.nix {
+    inherit pkgs lib;
+    mountRoot = config.my.home.mcp.mcpfs.mountRoot;
+  };
+
+  # Published core mounts (`core-<tool>` -> wrapper), only while mcpfs is
+  # on. The include/exclude filters are compressor-side only and have no
+  # mcpfs equivalent, so a mount exposes every tool the backend itself
+  # exposes -- exactly the surface the stdio server would have had
+  # without the compressor in front of it.
+  coreMounts =
+    if mcpfsEnabled then
+      lib.mapAttrs' (
+        tool: mcp:
+        lib.nameValuePair "core-${tool}" {
+          script = mountScriptHelper.stdioMountScript {
+            name = "core-${tool}";
+            inherit mcp;
+          };
+        }
+      ) enabledMcpServers
+    else
+      { };
+
+  # Compressor argument vector. It stays defined even when mcpfs drops the
+  # registration below: the filters are a property of the declarations, so a
+  # config that turns mcpfs on only changes the transport, not what the
+  # per-backend filters merge into.
+  compressedArgs = [
+    "--compression"
+    cfg.compression
+    "--toonify"
+  ]
+  ++ multiServerArgs
+  ++ includeToolArgs
+  ++ excludeToolArgs;
 in
 {
   options.my.home.ai.harness.mcp = {
@@ -110,32 +160,70 @@ in
       default = "high";
       description = "mcp-compressor compression level used for the multiplexed server.";
     };
+    args = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      readOnly = true;
+      default = compressedArgs;
+      description = ''
+        Argument vector the multiplexed `mcp-compressor` server would be run
+        with, including the process wide `--include-tools` /
+        `--exclude-tools` pair merged from every backend. Readable even when
+        `mcpServers` is empty because mcpfs owns those backends as mounts;
+        mcpfs itself has no filter flags, so this is where the declared
+        filters stay observable.
+      '';
+    };
+    coreMounts = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            script = lib.mkOption {
+              type = lib.types.package;
+              description = "Foreground mcpfs mount wrapper for this core backend.";
+            };
+          };
+        }
+      );
+      readOnly = true;
+      default = coreMounts;
+      description = ''
+        Enabled `codingAgentTools` backends published to mcpfs while
+        `my.home.mcp.mcpfs.enable` is on, keyed by mount directory name
+        (`core-<tool>`). This module is the publisher: the generic
+        mount method in `modules/mcp/mcpfs-mount.nix` turns each entry
+        into a resident `mcpfs-mount-core-<tool>` user service. Empty
+        while mcpfs is off, when the backends are registered as MCP
+        servers instead (see `mcpServers`).
+      '';
+    };
   };
 
   options.my.home.ai.harness.mcpServers = lib.mkOption {
     type = lib.types.attrsOf (import ./mcp-server-type.nix { inherit lib; });
     readOnly = true;
-    default = lib.optionalAttrs (enabledMcpServers != { }) {
+    default = lib.optionalAttrs (enabledMcpServers != { } && !mcpfsEnabled) {
       ${cfg.name} = {
         command = lib.getExe pkgs.my.mcp-compressor;
-        args = [
-          "--compression"
-          cfg.compression
-          "--toonify"
-        ]
-        ++ multiServerArgs
-        ++ includeToolArgs
-        ++ excludeToolArgs;
+        args = compressedArgs;
         inherit timeout;
       };
     };
     description = ''
       MCP servers declared in `codingAgentTools`, multiplexed into the single
       `mcp-compressor` server named by `harness.mcp.name`. Tools without
-      `mcpServer` and tools with `enabled = false` are omitted. The
+      `mcpServer` and tools with `enabled = false` are omitted. When
+      `my.home.mcp.mcpfs.enable` is on the entry is omitted entirely: the
+      same backends are exposed as files under the mcpfs mount root
+      instead of as an MCP server, and `harness.mcp.args` still carries the
+      argument vector they would have had. The
       `mcpServer.includeTools` and `mcpServer.excludeTools` of every backend
       are merged into the single process wide `--include-tools` and
       `--exclude-tools` pair that `mcp-compressor` accepts.
     '';
+  };
+
+  config = lib.mkIf mcpfsEnabled {
+    # Feed every enabled core backend into mcpfs (see `coreMounts`).
+    my.home.mcp.mcpfs.mounts = coreMounts;
   };
 }

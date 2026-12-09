@@ -36,14 +36,8 @@ let
   # replaces the prompt, so echoing a changed `.prompt` would parse into nothing.
   # The mcpfs tool list joins SessionStart under the same condition the
   # mount service exists; its plain stdout is all Junie needs.
-  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
-  mcpfsCommand =
-    if mcpfsEnabled then
-      "${harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
-        lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
-      }"
-    else
-      "";
+  mcpfsCommand = harness.hooks.mcpfsTools.command;
+  mcpfsEnabled = mcpfsCommand != "";
 
   harnessHooks = lib.optionalAttrs harness.enable {
     SessionStart = [

@@ -162,7 +162,8 @@ let
   # stays silent without a mount, so it can join even though zerostack
   # blocks on every hook. The refresh-index entry stays commented out --
   # a sync scan on startup is exactly what zerostack avoids.
-  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
+  mcpfsCommand = harness.hooks.mcpfsTools.command;
+  mcpfsEnabled = mcpfsCommand != "";
   sessionStartHooks =
     (lib.optionals harness.enable [
       #   {
@@ -174,9 +175,7 @@ let
     ++ lib.optionals (harness.enable && mcpfsEnabled) [
       {
         type = "command";
-        command = "${harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
-          lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
-        }";
+        command = mcpfsCommand;
         timeout = config.my.home.mcp.mcpfs.waitSeconds + 30;
       }
     ];

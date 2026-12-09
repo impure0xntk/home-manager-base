@@ -2,6 +2,14 @@
 
 let
   agentsMdText = builtins.readFile config.my.home.ai.harness.agentsMd.source;
+
+  # This combined evaluation turns mcpfs on (tests/modules/mcp/mcpfs.nix), and
+  # the hub fragment is dropped while it is: the same tools arrive as files and
+  # no MCP server is registered for them, so the mcp-compressor section would
+  # describe a server that does not exist. Its absence is asserted with the
+  # mcpfs config rather than here; this module keeps pinning everything that
+  # does not depend on the transport.
+  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
 in
 {
   config = {
@@ -17,15 +25,9 @@ in
     assertions = [
       {
         assertion =
-          lib.hasInfix "MCP tools behind mcp-compressor" agentsMdText
-          && lib.hasInfix "`get_tool_schema`" agentsMdText;
-        message = "Default agentsMd must tell agents to call get_tool_schema first when a tool is reached through mcp-compressor (hub bridges).";
-      }
-      {
-        assertion =
           lib.hasInfix "### Codegraph" agentsMdText
           && lib.hasInfix "### ctx" agentsMdText
-          && lib.hasInfix "## MCP tools behind mcp-compressor" agentsMdText;
+          && (lib.hasInfix "## MCP tools behind mcp-compressor" agentsMdText || mcpfsEnabled);
         message = "Default agentsMd must contain the codegraph, ctx and mcp-hub prompt fragments contributed through agentsMdExtraText.";
       }
       {

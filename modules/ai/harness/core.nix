@@ -10,14 +10,8 @@ let
   # Empty when the hub or the mcpfs service is off, so every consumer
   # can splice it in with lib.optionals without re-deriving the mount
   # root or server list -- mcpfs.nix owns both.
-  mcpfsEnabled = config.my.home.mcp.hub.client.enable && config.my.home.mcp.mcpfs.enable;
-  mcpfsCommand =
-    if mcpfsEnabled then
-      "${config.my.home.ai.harness.hooks.mcpfsTools.package}/bin/mcpfs-tools ${config.my.home.mcp.mcpfs.mountRoot} ${toString config.my.home.mcp.mcpfs.waitSeconds} ${
-        lib.concatStringsSep " " (map (s: s.name) config.my.home.mcp.hub.client.servers)
-      }"
-    else
-      "";
+  mcpfsCommand = config.my.home.ai.harness.hooks.mcpfsTools.command;
+  mcpfsEnabled = mcpfsCommand != "";
 in
 {
   options.my.home.ai.harness =

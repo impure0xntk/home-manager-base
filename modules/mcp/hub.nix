@@ -26,6 +26,12 @@ let
   # are per group, so the prompt names the `get_tool_schema` pattern rather
   # than a concrete `primary_get_tool_schema`: a backend name an agent cannot
   # call is worse than no name at all.
+  #
+  # With mcpfs on the mount is the access path, not the MCP server, so this
+  # fragment is dropped: the mcpfs prompt in mcpfs.nix already covers the
+  # tool list hook and --help schema lookup, and a second fragment telling
+  # the agent to call get_tool_schema on a server that is never registered
+  # would point at tools that do not exist.
   hubPrompt = ''
     ### MCP tools behind mcp-compressor
 
@@ -84,7 +90,11 @@ in
     # Appended to the harness prompt (the default `harness.agentsMd` source
     # that `prompts/default.nix` builds and every agent installs) so an
     # agent told to use a hub tool via `mcp-remote-group-*` loads its schema
-    # through `get_tool_schema` before the first real call.
-    my.home.ai.harness.agentsMdExtraText.mcpHub = lib.mkDefault hubPrompt;
+    # through `get_tool_schema` before the first real call. Gated off when
+    # mcpfs is on: the same tools then arrive as files under the mount and
+    # this fragment would document an MCP server no agent registers.
+    my.home.ai.harness.agentsMdExtraText.mcpHub = lib.mkDefault (
+      lib.optionalString (!config.my.home.mcp.mcpfs.enable) hubPrompt
+    );
   };
 }

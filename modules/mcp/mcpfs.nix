@@ -2,14 +2,16 @@
 #
 # hub.nix already builds the per-server pieces (the stdio bridge
 # `mcp-remote-group-<server>` and the foreground mount wrapper
-# `mcpfs-mount-<server>`); this module owns the resident side -- a
-# systemd user service per server plus the prompt. The mount cannot be
-# made from a SessionStart hook: hooks run inside the agent sandbox
-# (NoNewPrivs, single-mapping user namespace), where the setuid
-# fusermount3 is neutralised and the mount fails with "Operation not
-# permitted". So the mount is a host-side service and the hook only
-# reads the result. See docs/mcpfs-utilization.md and the repo-root
-# note mcpfs-mount-operation-not-permitted.md.
+# `mcpfs-mount-<server>`); this module publishes one mount per hub
+# server to the generic mount method in ./mcpfs-mount.nix, which
+# schedules each as a resident systemd user service. The prompt
+# fragment below is owned here; the mount itself cannot be made from a
+# SessionStart hook: hooks run inside the agent sandbox (NoNewPrivs,
+# single-mapping user namespace), where the setuid fusermount3 is
+# neutralised and the mount fails with "Operation not permitted". So
+# the mount is a host-side service and the hook only reads the result.
+# See docs/mcpfs-utilization.md and the repo-root note
+# mcpfs-mount-operation-not-permitted.md.
 
 {
   config,
@@ -32,7 +34,6 @@ let
   # shows through into the sandbox. Every consumer (service, prompt,
   # SessionStart hooks, sandbox allowances) reads this one option.
   mountRoot = mcpfsCfg.mountRoot;
-  mountPoint = server: "${mountRoot}/${server.name}";
 
   # Per-server scripts (stdio bridge and mount wrapper) shared with
   # hub.nix: it installs them on home.packages for hand use, this module
@@ -65,6 +66,10 @@ let
       `${mountRoot}/<server>/` (one directory per hub server). Inside,
       `<server>/tools/<name>` is an executable script per MCP tool and
       `<server>/resources/` holds MCP resources.
+    - Harness core backends (codegraph, ctx) are mounted the same way
+      under `${mountRoot}/core-<tool>/` when mcpfs is on, instead of
+      being registered as MCP servers; `${mountRoot}/core-<tool>/tools/<name> --help`
+      works there too.
     - To learn a tool's arguments without a round trip, run
       `${mountRoot}/<server>/tools/<name> --help`: it prints the
       embedded name, description and input schema, and makes no MCP
@@ -75,7 +80,9 @@ let
       the read-only filesystem only describes how it looks, not what it
       does. The usual `get_tool_schema` / `invoke_tool` route through
       mcp-compressor remains available as a fallback when no mount is
-      present.
+      present -- unless this mount is the access path, in which case no
+      MCP server is registered for the hub group at all and the mount is
+      the only route to those tools.
     - The mount is a shared host resource managed by the
       `mcpfs-mount-<server>` user service; do not unmount it, start it
       again, or mount elsewhere. A session-start hook injects the
@@ -215,50 +222,20 @@ in
       jq
     ];
 
-    # One resident service per hub server. The mount wrapper is a
-    # foreground process (it execs mcpfs-fusefs), so Type=simple models
-    # it directly; ExecStopPost removes the mountpoint because the
-    # wrapper's EXIT trap cannot fire after exec. The service is wanted
-    # by default.target so the mount exists before any agent session
-    # starts, instead of being created lazily by the hook.
-    systemd.user.services = lib.listToAttrs (map (server: {
-      name = "mcpfs-mount-${server.name}";
-      value =
-      let
-        script = mountScriptFor server;
-      in
-      {
-        Unit = {
-          Description = "mcpfs mount of MCP hub server ${server.name} at ${mountPoint server}";
-          Documentation = "https://github.com/openai/mcpfs";
-          After = [ "network-online.target" ];
-          Wants = [ "network-online.target" ];
+    # One published mount per hub server, scheduled resident by the
+    # generic mount method in ./mcpfs-mount.nix. The hub wrapper
+    # (mcpfsMountScript) is a foreground process, and the service pins
+    # the mount root so every consumer (hook, prompt, sandbox) agrees on
+    # one path; MCPFS_GROUP selects the hub group.
+    my.home.mcp.mcpfs.mounts = lib.listToAttrs (
+      map (server: {
+        name = server.name;
+        value = {
+          script = mountScriptFor server;
+          environment = [ "MCPFS_GROUP=${mcpfsCfg.group}" ];
         };
-        Service = {
-          Type = "simple";
-          # The hub.nix wrapper moves its mountpoint by first argument;
-          # pin the mount root here so every consumer (hook, prompt,
-          # sandbox) agrees on one path. MCPFS_GROUP selects the hub group.
-          # ExecStartPre clears a stale mountpoint left by a crashed
-          # predecessor, so the wrapper's mkdir/mount cannot fail on the
-          # "already mounted" path. It is best-effort (- prefix): nothing
-          # mounted is a success case, not a failure.
-          # Use the system setuid wrapper, not the store fuse3 binary:
-          # the store copy cannot unmount a mount it did not create and
-          # fails with "Operation not permitted", leaving the stale mount
-          # for the next start to trip over.
-          ExecStartPre = [ "-/run/wrappers/bin/fusermount3 -uz -- ${mountPoint server}" ];
-          ExecStart = [ "${lib.getExe script} ${mountPoint server}" ];
-          ExecStopPost = [ "-/run/wrappers/bin/fusermount3 -uz -- ${mountPoint server}" ];
-          Environment = [ "MCPFS_GROUP=${mcpfsCfg.group}" ];
-          # First catalogue fetch can be slow; do not kill the mount
-          # while it is still answering the initial tools/list.
-          TimeoutStartSec = "120";
-          TimeoutStopSec = "30";
-        };
-        Install.WantedBy = [ "default.target" ];
-      };
-    }) hub.servers);
+      }) hub.servers
+    );
 
     # Static prompt fragment; the per-session tool list is the hook's job.
     my.home.ai.harness.agentsMdExtraText.mcpfs = lib.mkDefault mcpfsPrompt;

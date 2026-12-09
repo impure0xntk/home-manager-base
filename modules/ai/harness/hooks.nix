@@ -302,9 +302,58 @@ in
           `server_get_tool_schema --help` under the mount root. Arguments are
           `<mount-root> <wait-seconds> <server>...`. A missing or slow mount
           yields empty stdout, so the hook never stalls or fails a session.
-          The mount itself is owned by the systemd user service in
-          `modules/mcp/mcpfs.nix`, never by this hook.
+          The mount itself is owned by the systemd user services that
+          `modules/mcp/mcpfs-mount.nix` generates from the published
+          mounts, never by this hook.
         '';
+      };
+      # Server names the SessionStart hook is handed, in mount order: hub
+      # group names plus the enabled harness core backends
+      # (`harness.mcpServers` would-be children) mounted under the same
+      # root. `mcpfs.nix` owns both lists, so consumers splice this in
+      # instead of re-deriving the mount root or server names.
+      # SessionStart command line the agents splice in. Derived here from
+      # the published mcpfs mounts (`my.home.mcp.mcpfs.mounts`): when mcpfs
+      # is off, or nothing is mounted, the command is empty so consumers
+      # splice nothing instead of re-deriving mount names themselves.
+      command = lib.mkOption {
+        type = lib.types.str;
+        readOnly = true;
+        default =
+          let
+            mcpfsCfg = config.my.home.mcp.mcpfs;
+            mountedNames = lib.attrNames (mcpfsCfg.mounts or { });
+          in
+          lib.optionalString (config.my.home.mcp.hub.client.enable && mcpfsCfg.enable && mountedNames != [ ])
+            (
+              lib.concatStringsSep " " (
+                [
+                  "${config.my.home.ai.harness.hooks.mcpfsTools.package}/bin/mcpfs-tools"
+                  mcpfsCfg.mountRoot
+                  (toString mcpfsCfg.waitSeconds)
+                ]
+                ++ mountedNames
+              )
+            );
+        description = "Shared SessionStart command line for the mcpfs tool list; empty when no mount exists.";
+      };
+      # Mount directory names the SessionStart hook enumerates, derived
+      # from the published mcpfs mounts (`my.home.mcp.mcpfs.mounts`)
+      # rather than any publisher's own list, so hub and core mounts are
+      # always enumerated together and in one order. Empty while mcpfs
+      # is off. Consumers splice `command` in instead of re-deriving the
+      # mount root or server names.
+      servers = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        readOnly = true;
+        default =
+          let
+            mcpfsCfg = config.my.home.mcp.mcpfs;
+          in
+          lib.optionals (config.my.home.mcp.hub.client.enable && mcpfsCfg.enable) (
+            lib.attrNames (mcpfsCfg.mounts or { })
+          );
+        description = "Mount directory names under `my.home.mcp.mcpfs.mountRoot` the tool-list hook enumerates.";
       };
     };
 

@@ -118,6 +118,10 @@
 
       checks = {
         homeManagerModules = import ./tests/flake/home-manager.nix {inherit pkgs lib system self home-manager;};
+        # Separate evaluation: the mcpfs switch cannot be toggled per module
+        # inside the combined one, so the transport mcpfs replaces is pinned
+        # here with the switch left off.
+        homeManagerModulesMcpfsOff = import ./tests/flake/home-manager-mcpfs-off.nix {inherit pkgs lib system self home-manager;};
         nixosModules = import ./tests/flake/nixos.nix {inherit pkgs lib system self home-manager;};
       };
     });

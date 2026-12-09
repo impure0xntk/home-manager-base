@@ -234,8 +234,15 @@ in
           };
         })
         // {
+          # The hub's `vscode` groups reach VS Code as stdio MCP servers,
+          # unless mcpfs is on: then the same groups are files under the
+          # mount and no MCP server is registered for them here. The
+          # `mcp.servers` table itself stays (empty), as VS Code expects
+          # the key when the hub client is configured.
           mcp = {
-            servers = lib.optionalAttrs config.my.home.mcp.hub.client.enable {
+            servers = lib.optionalAttrs (
+              config.my.home.mcp.hub.client.enable && !config.my.home.mcp.mcpfs.enable
+            ) {
               vscode = {
                 command = "mcp-remote-group-primary";
                 args = [ "vscode" ];
