@@ -12,7 +12,6 @@ let
   # root or server list -- mcpfs.nix owns both.
   mcpfsCommand = config.my.home.ai.harness.hooks.mcpfsTools.command;
   mcpfsEnabled = mcpfsCommand != "";
-  dtreeCommand = lib.getExe config.my.home.ai.harness.hooks.dtree.package;
 in
 {
   options.my.home.ai.harness =
@@ -82,17 +81,6 @@ in
                         type = "command";
                         command = mcpfsCommand;
                         timeout = config.my.home.mcp.mcpfs.waitSeconds + 30;
-                      }
-                    ];
-                  }
-                ]
-                ++ [
-                  {
-                    hooks = [
-                      {
-                        type = "command";
-                        command = dtreeCommand;
-                        timeout = 10;
                       }
                     ];
                   }

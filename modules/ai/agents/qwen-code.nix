@@ -119,17 +119,6 @@ let
           }
         ];
       }
-    ]
-    ++ [
-      {
-        hooks = [
-          {
-            type = "command";
-            command = lib.getExe harness.hooks.dtree.package;
-            timeout = 10;
-          }
-        ];
-      }
     ];
     UserPromptSubmit = [
       {
