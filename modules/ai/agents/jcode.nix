@@ -479,7 +479,7 @@ in
           builtins.toJSON { mcpServers = jcodeMcpServers; }
         );
         "jcode/skills" = lib.optionalAttrs harness.enable {
-          source = config.lib.file.mkOutOfStoreSymlink harness.skillsDir;
+          source = harness.skillsDir;
           force = true;
         };
       }

@@ -85,7 +85,7 @@ in
     xdg.configFile = lib.mkMerge [
       {
         "copilot/skills" = lib.optionalAttrs config.my.home.ai.harness.enable {
-          source = config.lib.file.mkOutOfStoreSymlink config.my.home.ai.harness.skillsDir;
+          source = config.my.home.ai.harness.skillsDir;
         };
       }
       (lib.optionalAttrs generateCopilotAgents copilotAgentConfigs)

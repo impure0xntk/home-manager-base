@@ -153,6 +153,16 @@ let
   ) skillDerivationSet;
 
   flatSkills = builtins.foldl' (acc: skills: acc // skills) { } (builtins.attrValues repoSkills);
+
+  # The one shared skill tree, built independently of `home-files` so
+  # agents can link to it without a module cycle back into `home.file`.
+  # An empty set still yields a (empty) store directory, so the link
+  # target always exists.
+  sharedSkillsTree =
+    if flatSkills == { } then
+      pkgs.runCommandLocal "harness-skills" { } "mkdir -p $out"
+    else
+      pkgs.linkFarm "harness-skills" (lib.mapAttrs (n: e: e.source) flatSkills);
 in
 {
   options.my.home.ai.harness.skills =
@@ -189,7 +199,20 @@ in
       default = defaultSkillRepos;
     };
 
+  # `skillsDir` is declared here, next to `skills`, because its value is
+  # this module's own derivation and a `readOnly` option admits exactly
+  # one definition: it cannot both carry a default here and be set from
+  # `skills.nix`.  The declaration has no default, so reading it while
+  # the harness is off is an error rather than a dangling path; every
+  # consumer is already gated on `harness.enable`.
+  options.my.home.ai.harness.skillsDir = lib.mkOption {
+    type = lib.types.path;
+    readOnly = true;
+    description = "Directory holding the installed shared skill tree";
+  };
+
   config = lib.mkIf cfg.harness.enable {
+    my.home.ai.harness.skillsDir = sharedSkillsTree;
     xdg.configFile = lib.mapAttrs' (name: entry: {
       name = "ai/skills/${name}";
       value = entry;

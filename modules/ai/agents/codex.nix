@@ -197,7 +197,7 @@ in
       # no source when harness is off; omit the entry entirely instead.
       (lib.optionalAttrs config.my.home.ai.harness.enable {
         "codex/skills" = {
-          source = config.lib.file.mkOutOfStoreSymlink config.my.home.ai.harness.skillsDir;
+          source = config.my.home.ai.harness.skillsDir;
           force = true;
         };
       })

@@ -266,8 +266,7 @@ let
   # content as a real file loads. The harness document and skills are
   # therefore materialized as real files by activation, below, and the
   # Nix sources stay beside them as `*.orig`. The skills source is the
-  # out-of-store symlink target the other agents share, so new skills
-  # appear there without a rebuild; activation copies its current
+  # shared store tree every other agent links to; activation copies its
   # contents on every switch.
   fxAgentsMd = pkgs.writeText "fx-AGENTS.md" (
     (
@@ -442,7 +441,7 @@ in
       })
       (lib.optionalAttrs harness.enable {
         ".fx/skills.orig" = {
-          source = config.lib.file.mkOutOfStoreSymlink harness.skillsDir;
+          source = harness.skillsDir;
           force = true;
         };
       })

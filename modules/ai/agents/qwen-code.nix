@@ -308,7 +308,7 @@ in
           "qwen/AGENTS.md".source =
             harness.agentsMd.source or (pkgs.writeText "AGENTS.md" harness.agentsMd.text);
           "qwen/skills" = {
-            source = config.lib.file.mkOutOfStoreSymlink harness.skillsDir;
+            source = harness.skillsDir;
             force = true;
           };
         }

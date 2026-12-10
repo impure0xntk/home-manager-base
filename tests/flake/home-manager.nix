@@ -25,6 +25,7 @@
     (import ./../modules/test-option-check.nix)
     (import ./../modules/cloud/oci.nix)
     (import ./../modules/ai/harness-skills.nix)
+    (import ./../modules/ai/harness-skills-link.nix)
     (import ./../modules/ai/retrieval-redirect.nix)
     (import ./../modules/ai/fence-audit.nix)
     (import ./../modules/ai/jcode.nix)
