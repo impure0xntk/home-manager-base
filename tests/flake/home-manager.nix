@@ -33,6 +33,7 @@
     (import ./../modules/ai/harness-mcp-hub-prompt.nix)
     (import ./../modules/mcp-hub-group-encoding.nix)
     (import ./../modules/mcp/mcpfs.nix)
+    (import ./../modules/mcp/super-assistant-proxy.nix)
     (import ./../modules/ai/harness-agentsmd-extra.nix)
     (import ./../modules/ai/harness-rtk-filters.nix)
     (import ./../modules/ai/harness-sandbox.nix)

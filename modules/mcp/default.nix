@@ -9,5 +9,6 @@
     ./hub.nix
     ./mcpfs.nix
     ./mcpfs-mount.nix
+    ./super-assistant-proxy.nix
   ];
 }
