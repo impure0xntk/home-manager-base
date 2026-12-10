@@ -37,7 +37,7 @@ let
   execStartText = lib.concatStringsSep " " execStartList;
 
   words = lib.splitString " " execStartText;
-  configFlagIndex = lib.findFirstIndex (word: word == "--config") 0 (
+  configFlagIndex = lib.findFirst (idx: lib.elemAt words idx == "--config") 0 (
     lib.range 0 (lib.length words - 1)
   );
   configPath = lib.elemAt words (configFlagIndex + 1);
