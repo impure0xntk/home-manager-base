@@ -82,7 +82,7 @@ in
         # `core-<tool>/` instead, and the shared SessionStart command
         # enumerates hub and core mounts alike.
         assertion =
-          !lib.hasInfix "MCP tools behind mcp-compressor" agentsMdText
+          !lib.hasInfix "MCP tools from the hub" agentsMdText
           && config.my.home.ai.harness.mcpServers == { }
           && services ? "mcpfs-mount-core-codegraph"
           && lib.hasInfix "core-codegraph" (
@@ -105,7 +105,7 @@ in
           && lib.hasInfix "Available tools are:" hookScript
           && lib.hasInfix "server_get_tool_schema" hookScript
           && lib.hasInfix "mcpfs-tools" hookExe;
-        message = "mcpfs-tools hook must drain stdin, wait bounded for the mount, and inject the DESCRIPTION tool list from server_get_tool_schema --help and nothing else.";
+        message = "mcpfs-tools hook must drain stdin, wait bounded for the mount, enumerate the mount tools directory, and keep the legacy DESCRIPTION fallback.";
       }
     ];
   };

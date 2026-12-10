@@ -78,17 +78,14 @@ let
       `tools/<server>:<tool>`.
     - Executing a tool script is a real MCP call with side effects --
       the read-only filesystem only describes how it looks, not what it
-      does. The usual `get_tool_schema` / `invoke_tool` route through
-      mcp-compressor remains available as a fallback when no mount is
-      present -- unless this mount is the access path, in which case no
-      MCP server is registered for the hub group at all and the mount is
-      the only route to those tools.
+      does. Tools are exposed uncompressed: `<server>/tools/<name>` is
+      the real tool, with its real schema on `--help`. There is no
+      schema-wrapper fallback.
     - The mount is a shared host resource managed by the
       `mcpfs-mount-<server>` user service; do not unmount it, start it
       again, or mount elsewhere. A session-start hook injects the
-      current one-line tool list; if that list is missing, run
-      `${mountRoot}/<server>/tools/server_get_tool_schema --help` and
-      read the tool list in its DESCRIPTION section.
+      current one-line tool list; if that list is missing, list
+      `${mountRoot}/<server>/tools/` directly.
 
     #### Use mcpfs proactively, as shell pipelines (not one call at a time)
 
@@ -96,72 +93,62 @@ let
     alone waste it: the win is composing tool scripts with `jq`, `grep`,
     `sort`, `wc` and command substitution in a single pipeline, so only
     the distilled result reaches context. Prefer an mcpfs script over
-    the MCP `server_get_tool_schema`/`server_invoke_tool` wrapper
-    whenever the mount answers -- it is cheaper, scriptable, and needs
-    no schema round trip (`--help` first if unsure). Fall back to the
-    wrapper only when the mount is absent.
+    the matching MCP tool whenever the mount answers -- it is cheaper,
+    scriptable, and needs no schema round trip (`--help` first if
+    unsure).
 
     - Discover before you call: `${mountRoot}/<server>/search --tools <word>`
       (add `--resources`/`--skills`) lists matching paths from the local
       catalog with no MCP round trip. Then run `<tool> --help` for that
       one tool only; never dump every `--help`.
     - Pipe structured output straight into `jq` -- do not save it to a
-      temp file first, and do not paste the whole JSON into context:
+      temp file first, and do not paste the whole JSON into context.
+      Each tool script takes its arguments as named options (`--help`
+      lists them) and prints the tool result as JSON:
 
       ```sh
-      ${mountRoot}/<server>/tools/server_invoke_tool \
-        --tool_name devtools-all__internet_search \
-        --tool_input '{"query":["Java CVE critical 2025"],"count":5}' \
+      ${mountRoot}/<server>/tools/devtools-all__internet_search \
+        --query '["Java CVE critical 2025"]' --count 5 \
         | jq -r '.searches[0].results[] | "\(.title) | \(.url)"'
       ```
 
-      `--pretty` is accepted before `--tool_name` when JSON reaches
-      `jq`; plain text results (single text block) must go to `grep`/
-      `head`, not `jq` (jq exits with a parse error). `server_get_tool_schema`
-      output likewise carries a `<tool>...</tool>` prose prefix -- slice
-      the JSON tail with `tail`/`sed` before `jq`, or ask the schema with
-      `--pretty` and pipe from there.
+      `--pretty` is accepted before the options when JSON reaches `jq`;
+      plain text results (single text block) must go to `grep`/`head`,
+      not `jq` (jq exits with a parse error).
     - Chain tools with command substitution instead of copying URLs or
       IDs by hand:
 
       ```sh
-      url=$(${mountRoot}/<server>/tools/server_invoke_tool \
-        --tool_name devtools-all__internet_search \
-        --tool_input '{"query":["Java4Shell"],"count":1}' \
+      url=$(${mountRoot}/<server>/tools/devtools-all__internet_search \
+        --query '["Java4Shell"]' --count 1 \
         | jq -r '.searches[0].results[0].url')
-      ${mountRoot}/<server>/tools/server_invoke_tool \
-        --tool_name devtools-all__fetch_url \
-        --tool_input "{\"url\":\"$url\",\"max_length\":8000}" | jq -r .content
+      ${mountRoot}/<server>/tools/devtools-all__fetch_url \
+        --url "$url" --max_length 8000 | jq -r .content
       ```
 
-    - Feed JSON on stdin when building input with `jq` (no temp files):
+    - Feed JSON on stdin when building input with `jq` (no temp files).
+      The script's stdin form expects the bare tool input object:
 
       ```sh
-      jq -n '{tool_name:"devtools-all__internet_search",
-              tool_input:{query:["CVE-2026-91403"],count:3}}' \
-        | ${mountRoot}/<server>/tools/server_invoke_tool \
+      jq -n '{query:["CVE-2026-91403"],count:3}' \
+        | ${mountRoot}/<server>/tools/devtools-all__internet_search \
         | jq -r '.searches[0].results[].url'
       ```
 
-      The stdin form (`server_invoke_tool` with no flags) expects the
-      wrapper envelope `{tool_name, tool_input}`; a bare tool input on
-      stdin is silently ignored and yields empty searches. Named-option
-      form (`--tool_name ... --tool_input '...'`) is the other supported
-      shape; both `--name VALUE` and `--name=VALUE` work, and `--pretty`
-      must precede them.
+      Named-option form (`--name VALUE`, `--name=VALUE`) is the other
+      supported shape, and `--pretty` must precede them.
     - Never pass the JSON as a file-path argument
-      (`server_invoke_tool input.json`): `--help` advertises that form,
-      but the live mount rejects the path itself as JSON
+      (`devtools-all__internet_search input.json`): `--help` advertises
+      that form, but the live mount rejects the path itself as JSON
       (`expected a JSON object: expected value at line 1 column 1`).
-      Feed the same JSON on stdin instead (`... | server_invoke_tool`
-      or `< input.json`); inline JSON and named options also work.
+      Feed the same JSON on stdin instead (`... | <tool>` or
+      `< input.json`); inline JSON and named options also work.
     - Aggregate locally before reporting: run several queries in one
-      `query` array (they execute in parallel), then pipe once:
+      call (the tool fans them out), then pipe once:
 
       ```sh
-      ${mountRoot}/<server>/tools/server_invoke_tool \
-        --tool_name devtools-all__internet_search \
-        --tool_input '{"query":["a","b"],"count":5}' \
+      ${mountRoot}/<server>/tools/devtools-all__internet_search \
+        --query '["a","b"]' --count 5 \
         | jq -r '.searches[].query, (.searches[].results[].description)' \
         | grep -oE 'CVE-[0-9]{4}-[0-9]+' | sort | uniq -c | sort -rn
       ```

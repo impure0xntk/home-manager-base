@@ -14,12 +14,10 @@
 { pkgs, lib }:
 let
   # The group name lands in a URL path, so percent-encode it: a raw space
-  # splits the URL into a second backend argument, which mcp-compressor
-  # rejects with "streamable HTTP backend URLs do not accept command
-  # arguments". The default is "global": the hub has no "input group"
-  # tool group, so that default only ever produced a clear config error;
-  # callers that pass an explicit group (agent MCP settings, MCPFS_GROUP)
-  # are unaffected.
+  # would split the URL and break the bridge. The default is "global":
+  # the hub has no "input group" tool group, so that default only ever
+  # produced a clear config error; callers that pass an explicit group
+  # (agent MCP settings, MCPFS_GROUP) are unaffected.
   defaultGroup = "global";
 
   mcpRemoteGroupScript =
@@ -27,9 +25,18 @@ let
     pkgs.writeShellScriptBin "mcp-remote-group-${server.name}" ''
       group="''${1:-${defaultGroup}}"
       encoded=$(printf %s "$group" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/#/%23/g' -e 's/?/%3F/g')
-      ${pkgs.my.mcp-compressor}/bin/mcp-compressor --compression medium -- \
-        http://${server.host}:${builtins.toString server.port}/v0/groups/$encoded/mcp \
-        -H "Authorization:Bearer [REDACTED:Authorization header]"
+      # Transparent stdio bridge to the hub streamable HTTP endpoint: tools/list
+      # passes through uncompressed, so the agent sees the real tool names and
+      # input schemas instead of a compressed frontend. nixpkgs mcp-proxy wraps
+      # httpx, which honours the process proxy env: a socks ALL_PROXY needs
+      # socksio (not vendored), and the hub is a LAN peer that must never go
+      # through an outbound proxy, so strip the socks vars and pin NO_PROXY.
+      unset all_proxy ALL_PROXY
+      export NO_PROXY="''${NO_PROXY:+$NO_PROXY,}${server.host}"
+      export no_proxy="$NO_PROXY"
+      exec ${lib.getExe pkgs.mcp-proxy} --transport streamablehttp \
+        -H Authorization "Bearer [REDACTED:Authorization header]" \
+        http://${server.host}:${builtins.toString server.port}/v0/groups/$encoded/mcp
     '';
 
   # Mount the stdio bridge above through mcpfs, so the group's tools,

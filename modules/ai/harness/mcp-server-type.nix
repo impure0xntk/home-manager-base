@@ -25,9 +25,10 @@ lib.types.submodule {
       default = [ ];
       description = "Names of environment variables inherited from the agent process.";
     };
-    # Backend tool filters. `mcp-compressor` applies them before
-    # compression, so a filtered tool disappears from `tools/list` and
-    # `get_tool_schema` as well, it is not merely hidden from `invoke_tool`.
+    # Backend tool filters. The mcpfs mount wrapper applies them to the
+    # backend tools/list surface (see modules/mcp/filter-proxy.py), so a
+    # filtered tool does not appear under the mount at all. Direct MCP
+    # registration has no filter: the agent sees the backend surface as-is.
     includeTools = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];

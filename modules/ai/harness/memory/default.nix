@@ -44,12 +44,12 @@ in
         default = "${config.xdg.dataHome}/ctx";
         readOnly = true;
         description = ''
-          Root holding ctx's index installation, `config.toml`, the search
-          generation pointer, usage data, machine identity, and both generation
-      directories. Exported history deliberately lives **outside** this root,
-      under `/tmp` (see `historySources.<name>.path`), because ctx refuses a
-      provider source root that overlaps its own data root.
-    '';
+              Root holding ctx's index installation, `config.toml`, the search
+              generation pointer, usage data, machine identity, and both generation
+          directories. Exported history deliberately lives **outside** this root,
+          under `/tmp` (see `historySources.<name>.path`), because ctx refuses a
+          provider source root that overlaps its own data root.
+        '';
       };
 
       # `default` rather than a `config` assignment, matching `harness/hooks.nix`:
@@ -136,11 +136,9 @@ in
             "output_restore"
           ];
           description = ''
-            Backend tool names to drop. Note `mcp-compressor` accepts one
-            process-wide `--exclude-tools` pair merged across every backend and
-            matched literally, so two backends exposing the same tool name cannot
-            be filtered apart. Duplicates with other backends are therefore
-            worth avoiding.
+            Backend tool names to drop. Under mcpfs the mount wrapper
+            filters the ctx backend's tools/list by these literal names;
+            direct MCP registration exposes the backend surface as-is.
           '';
         };
       };

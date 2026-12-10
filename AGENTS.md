@@ -105,11 +105,10 @@ Key facts a coding agent must not get wrong:
   entry **and** an `agentsMdExtraText.<name>` contribution in the same module — otherwise the
   user-level AGENTS.md silently goes stale. Setting `agentsMdExtraText.<name> = "";` drops only
   that fragment; the tool itself is removed with `lib.attrWithout` on `codingAgentTools`.
-  never the transport that carries them. `harness/mcp.nix` multiplexes every registered backend behind
-  one `mcp-compressor` process, so the tools an agent actually sees are
-  `<backend>_get_tool_schema` / `<backend>_invoke_tool` — but naming that in a prompt couples the
-  prompt to an implementation detail, and `--compression high` already keeps the argument names
-  resident in the schema description. A tool name that the agent cannot call is worse than no name at
+  never the transport that carries them. `harness/mcp.nix` registers every backend as its
+  own stdio MCP server (or mounts it under mcpfs), so the tools an agent actually sees are
+  the backend's real tools with their real schemas — naming them in a prompt is safe only
+  after verifying the name against the backend's own `tools/list`. A tool name that the agent cannot call is worse than no name at
   all: the `PreToolUse` deny then leaves "use `rg`" as the only move, which that same hook denies.
   Verify a name against the backend's own `tools/list` before writing it into a prompt.
   See `docs/ai-harness-efficiency-plan.md` §3.1 and §3.11.
@@ -148,7 +147,7 @@ Key facts a coding agent must not get wrong:
 - **`mcp/` is a module, not an overlay**, because `mcp-server-nix` writes JSON at build time and
   cannot be evaluated as a Home Manager module. `hub.nix` generates two script families from
   `my.home.mcp.hub.client.servers` when the client is enabled: `mcp-remote-group-<server>`
-  (stdio bridges onto `pkgs.my.mcp-compressor`, spawned by agent MCP settings) and
+  (transparent stdio bridges onto nixpkgs `mcp-proxy` over streamable HTTP, spawned by agent MCP settings) and
   `mcpfs-mount-<server>` (mounts that bridge through `pkgs.my.mcpfs` over `stdio://` + `--command`,
   so the same group appears as `tools/`, `resources/` and `skills/` files; group selection via
   `MCPFS_GROUP`, mountpoint argument defaults to `$XDG_RUNTIME_DIR/mcpfs/<server>`). Mounting

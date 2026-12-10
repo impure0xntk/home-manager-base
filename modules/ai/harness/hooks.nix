@@ -14,10 +14,10 @@
 #
 # mcpfs-tools is the other SessionStart hook: it reads the already-mounted
 # mcpfs tree (a host-side systemd user service owns the mount, see
-# modules/mcp/mcpfs.nix) and prints the one-line tool list buried in
-# server_get_tool_schema's --help DESCRIPTION, so a session starts knowing
-# which tools exist without resident schemas. Missing mount, empty answer:
-# stdout stays empty and the session is unaffected.
+# modules/mcp/mcpfs.nix) and prints the one-line tool list enumerated from
+# each mount's tools directory, so a session starts knowing which tools
+# exist. Missing mount, empty answer: stdout stays empty and the session
+# is unaffected.
 #
 # tooling-check is the PostToolUse counterpart: language modules declare
 # syntax/diagnostics/formatter lanes under my.home.languages.<lang>.tooling
@@ -298,8 +298,8 @@ in
         defaultText = lib.literalExpression ''pkgs.writeShellApplication { name = "mcpfs-tools"; ... }'';
         description = ''
           SessionStart hook that prints the one-line MCP tool list of each
-          already-mounted mcpfs hub group, taken from
-          `server_get_tool_schema --help` under the mount root. Arguments are
+          already-mounted mcpfs surface (hub groups and core backends),
+          enumerated from the mount's tools directory. Arguments are
           `<mount-root> <wait-seconds> <server>...`. A missing or slow mount
           yields empty stdout, so the hook never stalls or fails a session.
           The mount itself is owned by the systemd user services that

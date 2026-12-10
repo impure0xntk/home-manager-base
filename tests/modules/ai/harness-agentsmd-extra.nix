@@ -5,7 +5,7 @@ let
 
   # This combined evaluation turns mcpfs on (tests/modules/mcp/mcpfs.nix), and
   # the hub fragment is dropped while it is: the same tools arrive as files and
-  # no MCP server is registered for them, so the mcp-compressor section would
+  # no MCP server is registered for them, so the hub section would
   # describe a server that does not exist. Its absence is asserted with the
   # mcpfs config rather than here; this module keeps pinning everything that
   # does not depend on the transport.
@@ -27,7 +27,7 @@ in
         assertion =
           lib.hasInfix "### Codegraph" agentsMdText
           && lib.hasInfix "### ctx" agentsMdText
-          && (lib.hasInfix "## MCP tools behind mcp-compressor" agentsMdText || mcpfsEnabled);
+          && (lib.hasInfix "MCP tools from the hub" agentsMdText || mcpfsEnabled);
         message = "Default agentsMd must contain the codegraph, ctx and mcp-hub prompt fragments contributed through agentsMdExtraText.";
       }
       {

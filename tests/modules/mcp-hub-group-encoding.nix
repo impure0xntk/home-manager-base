@@ -1,10 +1,8 @@
 # mcp-remote-group-* must percent-encode the group name into the hub URL path.
 #
 # Regression: the bridge interpolated the raw name (`${1:-input group}`), so
-# the default group put a literal space in the URL. mcp-compressor then saw
-# two backend arguments (".../groups/input" + "group/mcp") and failed every
-# launch (including mcpfs mounts, which spawn the bridge with no argument)
-# with "streamable HTTP backend URLs do not accept command arguments".
+# the default group put a literal space in the URL and broke every launch
+# (including mcpfs mounts, which spawn the bridge with no argument).
 # The default is also "global", not the space-bearing name: the hub has no
 # "input group" tool group (404), so a space-free default is required for
 # argument-less launches (mcpfs mounts) to work at all.

@@ -121,8 +121,9 @@ let
         env
         enabled
         ;
-      # The registry holds a single `mcp-compressor` process, a stateless
-      # multiplexer, so every session can share one instance of it.
+      # Each backend is a plain stdio server now (no compressor frontend),
+      # but the flag is kept: a shared stateless stdio bridge is still one
+      # process per server per session either way.
       shared = true;
       # Already in seconds here, where qwen has to convert the same registry
       # value to milliseconds.
