@@ -12,9 +12,11 @@
 #   omits the header when there is none.
 # - `provider` and `models` select one connection; every declared provider
 #   still gets its own entry under `providers`.
-# - fx 0.0.14 registers its hook kinds internally and reads none from a
-#   configuration file, so the harness hooks have no route in and the test
-#   asserts nothing about them.
+# - fx 0.0.19 reads its hooks from `~/.fx/hooks.json` behind
+#   `experimental.hooks`, and runs a hook file only while its sha256 is
+#   approved in `~/.fx/hooks-trust.json`. The harness hooks are wired into
+#   that file, and the trust approval is written at activation, so the test
+#   pins the declared hooks and the switch that enables them.
 {
   config,
   lib,
@@ -32,6 +34,21 @@ let
 
   settings = builtins.fromJSON (read config.home.file.".fx/settings.json.orig".source);
   mcp = builtins.fromJSON (read config.home.file.".fx/mcp.json".source);
+  hooks = builtins.fromJSON (read config.home.file.".fx/hooks.json".source);
+
+  # fx keeps every bit of its state under `$HOME/.fx` and writes there on
+  # ordinary use, so an fx that cannot see that directory in the sandbox
+  # fails to start inside fence-worktree. The sandbox render is the only
+  # place the allowance is observable, so it is pinned there for the
+  # default profiles the module writes to (`fence` and `yolo`), in all
+  # three lists fx needs: read for its configuration and rules, write for
+  # its sessions and state, and execute because the directory carries the
+  # hook scripts it runs.
+  fenceProfiles = lib.mapAttrs' (name: entry: {
+    inherit name;
+    value = builtins.fromJSON (read entry.source);
+  }) (lib.filterAttrs (name: _: lib.hasPrefix "fence/" name) config.xdg.configFile);
+  fxHome = "${config.home.homeDirectory}/.fx";
 
   local = settings.providers.fx-test-local;
   remote = settings.providers.fx-test-remote;
@@ -261,10 +278,95 @@ in
         message = "fx must not spend a separate model request on a session title.";
       }
       {
-        # fx reads `~/.fx/AGENTS.md` for instructions across projects and
-        # `~/.fx/skills` for personal skills, and neither is under XDG.
-        assertion = hasFxFile ".fx/AGENTS.md" && hasFxFile ".fx/skills";
-        message = "the harness document and skills must reach fx under $HOME/.fx, the only directory fx reads them from.";
+        # fx skips anything under `~/.fx` that resolves into the Nix
+        # store, so the document and skills cannot be plain home.file
+        # symlinks: they land as `*.orig` sources and activation
+        # materializes real files at the paths fx reads. The skills
+        # source is the out-of-store tree every agent shares.
+        assertion =
+          hasFxFile ".fx/AGENTS.md.orig"
+          && hasFxFile ".fx/skills.orig"
+          && !hasFxFile ".fx/AGENTS.md"
+          && !hasFxFile ".fx/skills"
+          && lib.hasAttr "installFxGlobals" config.home.activation;
+        message = "the harness document and skills must reach fx as real files under $HOME/.fx, materialized by activation from their .orig sources, or fx loads neither.";
+      }
+      {
+        # The fx-specific prompt rides on the harness document, so the
+        # global rules fx reads must carry it past the shared text.
+        assertion = lib.hasInfix "fx specific instructions" (
+          read config.home.file.".fx/AGENTS.md.orig".source
+        );
+        message = "fx's AGENTS.md source must carry the fx-specific prompt past the harness document.";
+      }
+      {
+        # fx runs no hook while `experimental.hooks` is off, so a hooks.json
+        # without the switch is dead configuration.
+        assertion = settings.experimental.hooks == true;
+        message = "fx must enable experimental.hooks, or none of the declared hooks run.";
+      }
+      {
+        assertion = hasFxFile ".fx/hooks.json";
+        message = "fx must receive its hooks under $HOME/.fx/hooks.json, the only file it reads them from.";
+      }
+      {
+        # Every hook the harness wires must be present, and only those:
+        # SessionStart carries refresh-index, UserPromptSubmit the prompt
+        # translation, PreToolUse the fence audit and PostToolUse the
+        # tooling check. An event fx drops (a PostToolUse block) or an
+        # answer shape fx cannot read would leave the entry dead.
+        assertion =
+          let
+            hasCodegraph = builtins.hasAttr "codegraph" harness.codingAgentTools;
+            mcpfsEnabled = harness.hooks.mcpfsTools.command != "";
+            expectedEvents = lib.sort (a: b: a < b) (
+              (lib.optional (hasCodegraph || mcpfsEnabled) "SessionStart")
+              ++ (lib.optional hasCodegraph "UserPromptSubmit")
+              ++ (lib.optional harness.sandbox.enable "PreToolUse")
+              ++ [ "PostToolUse" ]
+            );
+          in
+          builtins.attrNames hooks.hooks == expectedEvents
+          && lib.all (groups: groups != [ ]) (builtins.attrValues hooks.hooks);
+        message = "fx must declare the harness hooks for SessionStart, UserPromptSubmit, PreToolUse and PostToolUse.";
+      }
+      {
+        # fx matches a hook group against a context string a hook test
+        # cannot reproduce from the payload, so a matcher would silently
+        # stop a hook from running. The scripts judge the payload
+        # themselves, which makes any matcher here a liability.
+        assertion = lib.all (groups: lib.all (group: !(group ? matcher)) groups) (
+          builtins.attrValues hooks.hooks
+        );
+        message = "fx hook groups must not declare a matcher, or fx will not run them.";
+      }
+      {
+        # Every default profile the module writes to is rendered, and each
+        # one must carry the allowance in all three lists; a profile the
+        # machine adds is outside this module's reach (see fx.nix) and is
+        # not asserted here.
+        assertion =
+          lib.all (name: builtins.hasAttr "fence/${name}.json" fenceProfiles) [
+            "fence"
+            "yolo"
+          ]
+          &&
+            lib.all
+              (
+                profile:
+                lib.elem fxHome (profile.filesystem.allowRead or [ ])
+                && lib.elem fxHome (profile.filesystem.allowWrite or [ ])
+                && lib.elem fxHome (profile.filesystem.allowExecute or [ ])
+              )
+              (
+                lib.attrValues (
+                  builtins.intersectAttrs fenceProfiles {
+                    "fence/fence.json" = { };
+                    "fence/yolo.json" = { };
+                  }
+                )
+              );
+        message = "with fx enabled, the default sandbox profiles (fence and yolo) must allow read, write and execute on $HOME/.fx, or fx cannot start inside fence-worktree.";
       }
     ];
   };

@@ -9,16 +9,22 @@
 # `home.file` rather than `xdg.configFile`. Inside the directory the agent
 # uses the names the harness already owns:
 #
-#   harness AGENTS.md -> ~/.fx/AGENTS.md  (instructions for every project)
-#   harness skills    -> ~/.fx/skills     (personal skills)
+#   harness AGENTS.md -> ~/.fx/AGENTS.md.orig (installed as a real file
+#                        by activation; fx skips store symlinks there)
+#   harness skills    -> ~/.fx/skills.orig   (same materialization)
 #   harness MCP       -> ~/.fx/mcp.json   (separate file from settings.json)
 #
-# fx 0.0.14 registers its hook kinds internally (PreToolUse, Stop,
-# PostTurnEnd, AttentionRequired in src/core/hooks/definitions.zig) and reads
-# none of them from a configuration file, so the harness hooks, the RTK
-# rewrite and the fence audit have no route into fx yet. Permission control
-# stays with fx's own `auto` review, which is why nothing below tries to
-# replace it.
+# fx 0.0.19 reads its hooks from `~/.fx/hooks.json` in the Claude hook
+# dialect, behind `experimental.hooks`, and runs a hook file only while its
+# sha256 sits in `~/.fx/hooks-trust.json`. The harness hooks are wired into
+# that file below, each in the shape fx accepts for its event:
+#
+#   SessionStart      refresh-index (silent unless the index governs cwd)
+#                     plus the mcpfs tool list (plain stdout)
+#   UserPromptSubmit  translate-prompt, answering with `updatedPrompt`
+#   PreToolUse        fence-audit, which only speaks decisions
+#   PostToolUse       tooling-check through the fx wrapper below, because
+#                     fx drops a PostToolUse block and takes text only
 {
   config,
   pkgs,
@@ -74,45 +80,48 @@ let
     in
     if name != null && builtins.match "[A-Za-z_][A-Za-z0-9_]*" name != null then name else null;
 
-  sameProviderReview = reviewModel != null && chatModel != null && reviewModel.provider == chatModel.provider;
+  sameProviderReview =
+    reviewModel != null && chatModel != null && reviewModel.provider == chatModel.provider;
 
   # Every declared provider gets a named connection, so `fx provider <name>`
   # can move between them without editing settings. `provider`/`models` below
   # only pick the default.
   connections = lib.listToAttrs (
-    map
-      (
-        provider:
-        let
-          apiKeyEnv = apiKeyEnvOf provider;
-          metadata = builtins.filter hasChatRole provider.models;
-        in
-        lib.nameValuePair (providerId provider.name) (
-          {
-            protocol = "openai-chat-completions";
-            # The shared provider URL carries only the origin; fx appends
-            # `/chat/completions` to whatever API prefix it is given. Anything
-            # but loopback has to be HTTPS: `validate_url` rejects plain HTTP
-            # elsewhere, and one rejected entry drops the whole providers
-            # table, so a LAN gateway needs TLS or a local proxy.
-            base_url = "${lib.removeSuffix "/" provider.url}/v1";
-            auth = if apiKeyEnv == null then { type = "none"; } else {
-              type = "bearer";
-              env = apiKeyEnv;
-            };
-            # fx omits tool choice unless told to send it, and a coding agent
-            # without tool calls is not a coding agent.
-            tool_choice_mode = "send";
-            # Without a declared window fx cannot work out when to compact,
-            # so it never does and a long session dies on the context limit.
-            model_metadata = lib.listToAttrs (
-              map (model: lib.nameValuePair model.model cfg.fx.modelMetadata) metadata
-            );
-          }
-          // lib.optionalAttrs sameProviderReview { reviewer_model = reviewModel.model; }
-        )
+    map (
+      provider:
+      let
+        apiKeyEnv = apiKeyEnvOf provider;
+        metadata = builtins.filter hasChatRole provider.models;
+      in
+      lib.nameValuePair (providerId provider.name) (
+        {
+          protocol = "openai-chat-completions";
+          # The shared provider URL carries only the origin; fx appends
+          # `/chat/completions` to whatever API prefix it is given. Anything
+          # but loopback has to be HTTPS: `validate_url` rejects plain HTTP
+          # elsewhere, and one rejected entry drops the whole providers
+          # table, so a LAN gateway needs TLS or a local proxy.
+          base_url = "${lib.removeSuffix "/" provider.url}/v1";
+          auth =
+            if apiKeyEnv == null then
+              { type = "none"; }
+            else
+              {
+                type = "bearer";
+                env = apiKeyEnv;
+              };
+          # fx omits tool choice unless told to send it, and a coding agent
+          # without tool calls is not a coding agent.
+          tool_choice_mode = "send";
+          # Without a declared window fx cannot work out when to compact,
+          # so it never does and a long session dies on the context limit.
+          model_metadata = lib.listToAttrs (
+            map (model: lib.nameValuePair model.model cfg.fx.modelMetadata) metadata
+          );
+        }
+        // lib.optionalAttrs sameProviderReview { reviewer_model = reviewModel.model; }
       )
-      cfg.providers
+    ) cfg.providers
   );
 
   # Shared stdio MCP registry. fx takes the command as one argv list rather
@@ -128,22 +137,168 @@ let
     // lib.optionalAttrs (!mcp.enabled) { enabled = false; }
   ) harness.mcpServers;
 
-  settings = lib.my.deepMerge
+  # The harness hooks in fx's own dialect. fx accepts the Claude envelope on
+  # stdin, so the shared scripts run unmodified where fx reads their answer:
+  # a `decision: block` denies a PreToolUse call and plain stdout becomes
+  # `additional_context` on SessionStart. Two events need fx's own answer
+  # shape instead. UserPromptSubmit replaces the prompt through
+  # `hookSpecificOutput.updatedPrompt`, which `translate-prompt` cannot emit,
+  # so its `.prompt` rewrite is translated here. PostToolUse drops a block
+  # outright and keeps only text, while tooling-check reports on stderr and
+  # blocks by exit code in every other dialect, so the fx wrapper below
+  # renders its report as `additionalContext`.
+  #
+  # No matcher anywhere: fx matches against a context string a hook test
+  # cannot reproduce from the payload alone, so an unanchored pattern would
+  # silently stop every PreToolUse hook from running. The scripts judge the
+  # payload themselves -- fence-audit reads `.tool_input.command`, and an
+  # empty command passes -- which makes the matcher redundant rather than
+  # load-bearing.
+  mcpfsCommand = harness.hooks.mcpfsTools.command;
+  mcpfsEnabled = mcpfsCommand != "";
+  hasCodegraph = builtins.hasAttr "codegraph" harness.codingAgentTools;
+
+  translateForFx = pkgs.writeShellApplication {
+    name = "translate-for-fx";
+    text = ''
+      input="$(${lib.getExe harness.hooks.translatePrompt.package})" || exit 0
+      prompt=$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '.prompt // empty' 2>/dev/null) || exit 0
+      [ -n "$prompt" ] || exit 0
+      ${pkgs.jq}/bin/jq -cn --arg prompt "$prompt" '{hookSpecificOutput: {hookEventName: "UserPromptSubmit", updatedPrompt: $prompt}}'
+    '';
+    runtimeInputs = [ pkgs.jq ];
+  };
+
+  # tooling-check speaks to Claude clients on stdout and to the rest on
+  # stderr, and blocks through `decision` only where the client honours it.
+  # fx neither reads its stderr nor honours a PostToolUse block, so the
+  # report is carried back as text the model can act on.
+  toolingCheckForFx = pkgs.writeShellApplication {
+    name = "tooling-check-for-fx";
+    text = ''
+      payload=$(cat)
+      report=$(printf '%s' "$payload" | ${lib.getExe harness.hooks.toolingCheck.package} 2>&1 >/dev/null) || true
+      [ -n "$report" ] || exit 0
+      ${pkgs.jq}/bin/jq -cn --arg context "$report" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $context}}'
+    '';
+    runtimeInputs = [ pkgs.jq ];
+  };
+
+  harnessHooks = lib.filterAttrs (_: groups: groups != [ ]) (
+    lib.optionalAttrs harness.enable ({
+      SessionStart =
+        lib.optionals hasCodegraph [
+          {
+            hooks = [
+              {
+                type = "command";
+                command = "${harness.hooks.refreshIndex.package}/bin/refresh-index .codegraph ${harness.codingAgentTools.codegraph.package}/bin/codegraph sync --quiet";
+                timeout = 30;
+              }
+            ];
+          }
+        ]
+        ++ lib.optionals mcpfsEnabled [
+          {
+            hooks = [
+              {
+                type = "command";
+                command = mcpfsCommand;
+                timeout = config.my.home.mcp.mcpfs.waitSeconds + 30;
+              }
+            ];
+          }
+        ];
+      UserPromptSubmit = lib.optionals hasCodegraph [
+        {
+          hooks = [
+            {
+              type = "command";
+              command = lib.getExe translateForFx;
+              timeout = 30;
+            }
+          ];
+        }
+      ];
+      PreToolUse = lib.optionals harness.sandbox.enable [
+        {
+          hooks = [
+            {
+              type = "command";
+              command = lib.getExe harness.hooks.fenceAudit.package;
+              timeout = 10;
+            }
+          ];
+        }
+      ];
+      PostToolUse = [
+        {
+          hooks = [
+            {
+              type = "command";
+              command = lib.getExe toolingCheckForFx;
+              timeout = 60;
+            }
+          ];
+        }
+      ];
+    })
+  );
+
+  # An event whose hooks are all switched off must not be declared at
+  # all: an empty group would claim hooks that never run. extraHooks
+  # merge over the harness entries event by event, and hooks stand on
+  # their own when the harness is off, so enablement follows the
+  # merged table rather than harness.enable alone.
+  fxHooks = lib.filterAttrs (_: groups: groups != [ ]) (harnessHooks // cfg.fx.extraHooks);
+
+  hooksEnabled = fxHooks != { };
+
+  fxHooksFile = pkgs.writeText "fx-hooks.json" (
+    builtins.toJSON {
+      hooks = fxHooks;
+    }
+  );
+
+  # fx looks up its global rules and its personal skills under `~/.fx`
+  # and skips anything that resolves into the Nix store: a symlinked
+  # AGENTS.md or skills tree under `~/.fx` loads nothing, while the same
+  # content as a real file loads. The harness document and skills are
+  # therefore materialized as real files by activation, below, and the
+  # Nix sources stay beside them as `*.orig`. The skills source is the
+  # out-of-store symlink target the other agents share, so new skills
+  # appear there without a rebuild; activation copies its current
+  # contents on every switch.
+  fxAgentsMd = pkgs.writeText "fx-AGENTS.md" (
     (
-      {
-        permission_mode = cfg.fx.permissionMode;
-        # Titles cost one extra model request per session for a label fx can
-        # derive from the transcript it already has.
-        session_titles = false;
-        sound_level = "off";
-      }
-      // lib.optionalAttrs (connections != { }) { providers = connections; }
-      // lib.optionalAttrs (chatModel != null) {
-        provider = providerId chatModel.provider;
-        models = { ${providerId chatModel.provider} = chatModel.model; };
-      }
+      if harness.agentsMd.source != null then
+        builtins.readFile harness.agentsMd.source
+      else
+        harness.agentsMd.text
     )
-    cfg.fx.extraSettings;
+    + additionalPrompt
+  );
+
+  fxAgentsEnabled =
+    harness.enable && (harness.agentsMd.source != null || harness.agentsMd.text != "");
+
+  settings = lib.my.deepMerge (
+    {
+      permission_mode = cfg.fx.permissionMode;
+      # Titles cost one extra model request per session for a label fx can
+      # derive from the transcript it already has.
+      session_titles = false;
+      sound_level = "off";
+    }
+    // lib.optionalAttrs hooksEnabled { experimental.hooks = true; }
+    // lib.optionalAttrs (connections != { }) { providers = connections; }
+    // lib.optionalAttrs (chatModel != null) {
+      provider = providerId chatModel.provider;
+      models = {
+        ${providerId chatModel.provider} = chatModel.model;
+      };
+    }
+  ) cfg.fx.extraSettings;
 
   additionalPrompt = ''
     ## fx specific instructions
@@ -224,10 +379,41 @@ in
       default = { };
       description = "Additional entries for fx's mcp.json `mcpServers` table.";
     };
+
+    extraHooks = lib.mkOption {
+      type = lib.types.attrs;
+      default = { };
+      description = ''
+        Additional hooks for fx's hooks.json `hooks` table, merged over the
+        harness hooks event by event. An event set here replaces the harness
+        entry for that event entirely.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.fx.enable {
     home.packages = [ fx ];
+
+    # fx keeps every bit of its state under `$HOME/.fx` and writes there on
+    # ordinary use (sessions, settings edits, hook state), so a sandbox that
+    # cannot see that directory makes fx unusable inside it. Grant read,
+    # write and execute on it in the default profiles, the same way the
+    # harness itself grants each enabled agent its state root. A profile a
+    # machine adds needs its own allowance, because the profile set is the
+    # machine's choice and this module cannot enumerate it without waiting
+    # on its own definition.
+    my.home.ai.harness.sandbox.profiles = {
+      fence.settings.filesystem = {
+        allowRead = [ fxHome ];
+        allowWrite = [ fxHome ];
+        allowExecute = [ fxHome ];
+      };
+      yolo.settings.filesystem = {
+        allowRead = [ fxHome ];
+        allowWrite = [ fxHome ];
+        allowExecute = [ fxHome ];
+      };
+    };
 
     assertions = [
       {
@@ -238,28 +424,30 @@ in
       }
     ];
 
-    # `/settings` writes back into settings.json, so the Nix source lands next
-    # to it and activation installs a writable copy, the same way codex and
-    # zerostack avoid fighting a read-only store path.
+    # fx skips anything under `~/.fx` that resolves into the Nix store,
+    # so the globals are written as real files by activation (below)
+    # and only their `*.orig` Nix sources land here. settings.json
+    # follows the same pattern because `/settings` writes back into it.
     home.file = lib.mkMerge [
       {
         ".fx/settings.json.orig".source = pkgs.writeText "fx-settings.json" (builtins.toJSON settings);
       }
       (lib.optionalAttrs (harness.enable) {
-        ".fx/mcp.json".source = pkgs.writeText "fx-mcp.json" (builtins.toJSON { mcpServers = mcpServers // cfg.fx.extraMcpServers; });
+        ".fx/mcp.json".source = pkgs.writeText "fx-mcp.json" (
+          builtins.toJSON { mcpServers = mcpServers // cfg.fx.extraMcpServers; }
+        );
       })
-      (lib.optionalAttrs (harness.enable) {
-        ".fx/skills" = {
+      (lib.optionalAttrs hooksEnabled {
+        ".fx/hooks.json".source = fxHooksFile;
+      })
+      (lib.optionalAttrs harness.enable {
+        ".fx/skills.orig" = {
           source = config.lib.file.mkOutOfStoreSymlink harness.skillsDir;
           force = true;
         };
       })
-      (lib.optionalAttrs (harness.enable && (harness.agentsMd.source != null || harness.agentsMd.text != "")) {
-        ".fx/AGENTS.md".source =
-          if harness.agentsMd.source != null then
-            pkgs.writeText "fx-AGENTS.md" (builtins.readFile harness.agentsMd.source + additionalPrompt)
-          else
-            pkgs.writeText "fx-AGENTS.md" (harness.agentsMd.text + additionalPrompt);
+      (lib.optionalAttrs fxAgentsEnabled {
+        ".fx/AGENTS.md.orig".source = fxAgentsMd;
       })
     ];
 
@@ -267,5 +455,55 @@ in
       rm -f "${fxHome}/settings.json"
       install -m 644 -D "${fxHome}/settings.json.orig" "${fxHome}/settings.json"
     '';
+
+    # fx reads its global rules and personal skills only as real files
+    # under `~/.fx`; anything resolving into the store is skipped, so a
+    # plain home.file symlink installs an empty skill list and no rules.
+    # Materialize both from their `*.orig` sources, dereferencing the
+    # skills tree so every entry is a real file fx will load.
+    home.activation.installFxGlobals = lib.hm.dag.entryAfter [ "writeBoundary" ] (
+      (lib.optionalString fxAgentsEnabled ''
+        rm -f "${fxHome}/AGENTS.md"
+        install -m 644 -D "${fxHome}/AGENTS.md.orig" "${fxHome}/AGENTS.md"
+      '')
+      + (lib.optionalString harness.enable ''
+        if [ -e "${fxHome}/skills.orig" ]; then
+          rm -rf "${fxHome}/skills"
+          cp -rL "${fxHome}/skills.orig" "${fxHome}/skills"
+          chmod -R u+w "${fxHome}/skills"
+        fi
+      '')
+    );
+
+    # fx approves a hook file by recording a hash of its normalized
+    # entries in hooks-trust.json, and refuses a trust file it did not
+    # write, so the approval cannot be rebuilt by hand here. Activation
+    # instead lets fx approve the hooks itself: `fx hook trust` runs
+    # unattended and records the symlink path home.file installed.
+    # It must run outside `~/.fx`, which fx refuses to trust as a whole
+    # folder, so activation uses a neutral directory instead. A
+    # refused trust file makes that command fail until it is removed,
+    # so refusal is detected from `fx hook list` output (list exits 0
+    # either way) and the file rebuilt from a clean state. A trust file
+    # other users can write is refused the same way, hence the chmod.
+    home.activation.installFxHooksTrust = lib.mkIf hooksEnabled (
+      lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        trust_file="${fxHome}/hooks-trust.json"
+        fx_bin=${lib.getExe cfg.fx.package}
+        if [ -f "$trust_file" ]; then
+          chmod 600 "$trust_file" 2>/dev/null || true
+          if ! (cd /tmp && "$fx_bin" hook trust </dev/null >/dev/null 2>&1); then
+            list_out=$(cd /tmp && "$fx_bin" hook list </dev/null 2>&1 || true)
+            case "$list_out" in
+              *[Rr]efused*|*REFUSED*) rm -f "$trust_file" ;;
+            esac
+          fi
+        fi
+        if ! (cd /tmp && "$fx_bin" hook trust </dev/null >/dev/null 2>&1); then
+          echo "warning: could not approve fx hooks; run 'fx hook trust' manually" >&2
+        fi
+        [ -f "$trust_file" ] && chmod 600 "$trust_file" || true
+      ''
+    );
   };
 }

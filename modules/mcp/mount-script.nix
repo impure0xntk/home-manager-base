@@ -19,8 +19,9 @@
 let
   # writeShellApplication would wrap the body in a bash script, which
   # cannot hold Python: writeScriptBin with a python3 shebang instead.
-  filterProxy = pkgs.writeScriptBin "mcp-filter-proxy"
-    ("#!${pkgs.python3.interpreter}\n" + builtins.readFile ./filter-proxy.py);
+  filterProxy = pkgs.writeScriptBin "mcp-filter-proxy" (
+    "#!${pkgs.python3.interpreter}\n" + builtins.readFile ./filter-proxy.py
+  );
 in
 {
   stdioMountScript =
@@ -37,19 +38,21 @@ in
       ++ [ mcp.command ]
       ++ mcp.args;
       hasFilters = mcp.includeTools != [ ] || mcp.excludeTools != [ ];
+      # Every `--command` argument is shell-escaped. backendCmd can carry
+      # env values, command/args, and (for the filtered path) the JSON
+      # filter command, whose double quotes bash would otherwise strip
+      # before env could hand MCP_FILTER_CMD to the filter proxy.
       spec =
         if hasFilters then
-          lib.concatStringsSep " " (
-            lib.flatten [
-              (lib.getExe' pkgs.coreutils "env")
-              "MCP_FILTER_INCLUDE=${lib.concatStringsSep "," mcp.includeTools}"
-              "MCP_FILTER_EXCLUDE=${lib.concatStringsSep "," (lib.unique mcp.excludeTools)}"
-              "MCP_FILTER_CMD=${builtins.toJSON backendCmd}"
-              (lib.getExe filterProxy)
-            ]
-          )
+          lib.escapeShellArgs [
+            (lib.getExe' pkgs.coreutils "env")
+            "MCP_FILTER_INCLUDE=${lib.concatStringsSep "," mcp.includeTools}"
+            "MCP_FILTER_EXCLUDE=${lib.concatStringsSep "," (lib.unique mcp.excludeTools)}"
+            "MCP_FILTER_CMD=${builtins.toJSON backendCmd}"
+            (lib.getExe filterProxy)
+          ]
         else
-          lib.concatStringsSep " " backendCmd;
+          lib.escapeShellArgs backendCmd;
     in
     pkgs.writeShellScriptBin "mcpfs-mount-${name}" ''
       set -eu
