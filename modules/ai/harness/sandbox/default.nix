@@ -128,8 +128,29 @@ let
   defaultProfiles =
     let
       gitReadOnlyStrictCommand = [
+        # Commit object / tree object
         "git commit"
+        "git commit-tree"
+        "git write-tree"
+        "git hash-object -w"
+        "git am"
+        "git fast-import"
+        # Reference manipulation
+        "git update-ref"
+        "git symbolic-ref"
+        "git branch -f"
+        "git tag -f"
+        "git checkout -B"
+        "git switch -C"
+        "git worktree add"
+        # History manipulation
+        "git cherry-pick"
+        "git revert"
         "git stash"
+        "git filter-branch"
+        # Remote
+        "git fetch"
+        "git pull"
       ];
       dangerousCommand = [
         # https://github.com/nolabs-ai/nono/blob/e1f84a33bdfecad82490285ea65058fdabe2028a/crates/nono-cli/data/policy.json#L595
