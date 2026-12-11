@@ -107,7 +107,7 @@ let
       lists them) and prints the tool result as JSON:
 
       ```sh
-      ${mountRoot}/<server>/tools/devtools-all__internet_search \
+      ${mountRoot}/<server>/tools/devtools-all_internet_search \
         --query '["Java CVE critical 2025"]' --count 5 \
         | jq -r '.searches[0].results[] | "\(.title) | \(.url)"'
       ```
@@ -119,10 +119,10 @@ let
       IDs by hand:
 
       ```sh
-      url=$(${mountRoot}/<server>/tools/devtools-all__internet_search \
+      url=$(${mountRoot}/<server>/tools/devtools-all_internet_search \
         --query '["Java4Shell"]' --count 1 \
         | jq -r '.searches[0].results[0].url')
-      ${mountRoot}/<server>/tools/devtools-all__fetch_url \
+      ${mountRoot}/<server>/tools/devtools-all_fetch_url \
         --url "$url" --max_length 8000 | jq -r .content
       ```
 
@@ -131,14 +131,14 @@ let
 
       ```sh
       jq -n '{query:["CVE-2026-91403"],count:3}' \
-        | ${mountRoot}/<server>/tools/devtools-all__internet_search \
+        | ${mountRoot}/<server>/tools/devtools-all_internet_search \
         | jq -r '.searches[0].results[].url'
       ```
 
       Named-option form (`--name VALUE`, `--name=VALUE`) is the other
       supported shape, and `--pretty` must precede them.
     - Never pass the JSON as a file-path argument
-      (`devtools-all__internet_search input.json`): `--help` advertises
+      (`devtools-all_internet_search input.json`): `--help` advertises
       that form, but the live mount rejects the path itself as JSON
       (`expected a JSON object: expected value at line 1 column 1`).
       Feed the same JSON on stdin instead (`... | <tool>` or
@@ -147,7 +147,7 @@ let
       call (the tool fans them out), then pipe once:
 
       ```sh
-      ${mountRoot}/<server>/tools/devtools-all__internet_search \
+      ${mountRoot}/<server>/tools/devtools-all_internet_search \
         --query '["a","b"]' --count 5 \
         | jq -r '.searches[].query, (.searches[].results[].description)' \
         | grep -oE 'CVE-[0-9]{4}-[0-9]+' | sort | uniq -c | sort -rn

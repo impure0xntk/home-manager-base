@@ -53,7 +53,7 @@ in
         assertion =
           lib.hasInfix "sed" scriptsText
           && lib.hasInfix "%20" scriptsText
-          && lib.hasInfix "groups/$encoded/mcp" scriptsText
+          && lib.hasInfix "/groups/$encoded/mcp" scriptsText
           && lib.hasInfix "group=\"" scriptsText
           && scripts.defaultGroup == "global";
         message = "mcp-remote-group bridge must percent-encode the group name (space -> %20), interpolate the encoded value, and default to the existing \"global\" group.";

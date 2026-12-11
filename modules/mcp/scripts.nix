@@ -35,8 +35,7 @@ let
       export NO_PROXY="''${NO_PROXY:+$NO_PROXY,}${server.host}"
       export no_proxy="$NO_PROXY"
       exec ${lib.getExe pkgs.mcp-proxy} --transport streamablehttp \
-        -H Authorization "Bearer [REDACTED:Authorization header]" \
-        http://${server.host}:${builtins.toString server.port}/v0/groups/$encoded/mcp
+        http://${server.host}:${builtins.toString server.port}/groups/$encoded/mcp
     '';
 
   # Mount the stdio bridge above through mcpfs, so the group's tools,
