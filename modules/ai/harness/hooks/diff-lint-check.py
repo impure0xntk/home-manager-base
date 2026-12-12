@@ -119,6 +119,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--repo", default=".", help="directory inside the repository")
     parser.add_argument(
+        "--targets",
+        nargs="+",
+        default=None,
+        help=(
+            "file(s) the edit touched, given as extra --targets values or a "
+            "comma-separated list; each target's own repository (submodules "
+            "included) is linted independently. Without it, only --repo's "
+            "repository is linted."
+        ),
+    )
+    parser.add_argument(
         "--lane", default=None, help="run only this lane (default: all)"
     )
     parser.add_argument(
@@ -149,6 +160,46 @@ def git_text(repo_root: str, *args: str) -> str | None:
     if proc is None or proc.returncode != 0:
         return None
     return proc.stdout.decode("utf-8", "surrogateescape")
+
+
+def repo_toplevel(path: str) -> str | None:
+    proc = run(
+        ["git", "-C", path, "rev-parse", "--show-toplevel"],
+        timeout=GIT_TIMEOUT_SECS,
+    )
+    if proc is None or proc.returncode != 0:
+        return None
+    root = proc.stdout.decode("utf-8", "replace").strip()
+    return root or None
+
+
+def resolve_repositories(repo_arg: str, targets: list[str] | None) -> list[str]:
+    """Repositories to lint: each target's own toplevel, else --repo's.
+
+    A file inside a submodule resolves to the submodule root, so the
+    superproject's pointer-only diff never hides its findings. Targets
+    outside any repository contribute nothing.
+    """
+    roots: list[str] = []
+    seen: set[str] = set()
+
+    def add(root: str | None) -> None:
+        if root and root not in seen:
+            seen.add(root)
+            roots.append(root)
+
+    if targets:
+        for raw in targets:
+            for target in raw.split(","):
+                target = target.strip()
+                if not target:
+                    continue
+                directory = target if os.path.isdir(target) else os.path.dirname(target) or "."
+                add(repo_toplevel(directory))
+        if roots:
+            return roots
+    add(repo_toplevel(repo_arg))
+    return roots
 
 
 def resolve_base(repo_root: str, base: str | None) -> str:
@@ -419,134 +470,129 @@ def main(argv: list[str] | None = None) -> int:
     if not reviewdog:
         return 0
 
-    root_result = run(
-        ["git", "-C", args.repo, "rev-parse", "--show-toplevel"],
-        timeout=GIT_TIMEOUT_SECS,
-    )
-    if root_result is None or root_result.returncode != 0:
-        return 0
-    repo_root = root_result.stdout.decode("utf-8", "replace").strip()
-    if not repo_root:
-        return 0
-
-    collected = combined_diff(repo_root, args.base)
-    if collected is None:
-        return 0
-    diff_bytes, changed_files = collected
-    if not changed_files:
+    repo_roots = resolve_repositories(args.repo, args.targets)
+    if not repo_roots:
         return 0
 
     findings_all: list[dict] = []
     sarif_runs: list[dict] = []
     reports: list[str] = []
 
-    for name, lane in sorted(lanes.items()):
-        if not isinstance(lane, dict):
+    for repo_root in repo_roots:
+        collected = combined_diff(repo_root, args.base)
+        if collected is None:
             continue
-        extensions = lane.get("extensions") or []
-        command = lane.get("command") or []
-        if not extensions or not command:
+        diff_bytes, changed_files = collected
+        if not changed_files:
             continue
-        files = sorted(
-            rel for rel in changed_files if matches_extensions(rel, extensions)
-        )
-        files = [rel for rel in files if (Path(repo_root) / rel).is_file()]
-        if not files:
-            continue
-        mode = str(lane.get("mode") or "added")
-        # Project style wins: the first configFile candidate that
-        # exists in the edited repository is used; the bundled
-        # default config is only the fallback.
-        config_path = str(lane.get("config") or "")
-        for candidate in lane.get("configFile") or []:
-            full = Path(repo_root) / str(candidate)
-            if full.is_file():
-                config_path = str(full)
-                break
-        env = dict(os.environ)
-        for key, value in (lane.get("env") or {}).items():
-            env[str(key)] = str(value)
 
-        collected_findings: list[dict] = []
-        report_text: str | None = None
-        with tempfile.TemporaryDirectory(prefix="diff-lint-") as tmp:
-            out_path = Path(tmp) / "lint.out"
-            diff_file = Path(tmp) / "combined.diff"
-            diff_file.write_bytes(diff_bytes)
-            stream = str(lane.get("stream") or "stdout")
-            lane_format = str(lane.get("format") or "sarif")
-            errorformat = lane.get("errorformat")
-            file_stdin = bool(lane.get("fileStdin"))
-            filter_mode = FILTER_MODES.get(mode, "added")
-            reporter = "rdjsonl" if args.format != "sarif" else "sarif"
-
-            reviewdog_argv = reviewdog_argv_for(
-                reviewdog, lane_format, errorformat, reporter, filter_mode, diff_file
+        for name, lane in sorted(lanes.items()):
+            if not isinstance(lane, dict):
+                continue
+            extensions = lane.get("extensions") or []
+            command = lane.get("command") or []
+            if not extensions or not command:
+                continue
+            files = sorted(
+                rel for rel in changed_files if matches_extensions(rel, extensions)
             )
+            files = [rel for rel in files if (Path(repo_root) / rel).is_file()]
+            if not files:
+                continue
+            mode = str(lane.get("mode") or "added")
+            # Project style wins: the first configFile candidate that
+            # exists in the edited repository is used; the bundled
+            # default config is only the fallback.
+            config_path = str(lane.get("config") or "")
+            for candidate in lane.get("configFile") or []:
+                full = Path(repo_root) / str(candidate)
+                if full.is_file():
+                    config_path = str(full)
+                    break
+            env = dict(os.environ)
+            for key, value in (lane.get("env") or {}).items():
+                env[str(key)] = str(value)
 
-            if file_stdin:
-                # One linter run per file, file bytes on stdin. Each
-                # run's diagnostics are filtered independently so a
-                # tool that only accepts a single stdin file (statix)
-                # still scopes findings to the file it linted.
-                for rel in files:
-                    try:
-                        payload = (Path(repo_root) / rel).read_bytes()
-                    except OSError:
-                        continue
+            collected_findings: list[dict] = []
+            report_text: str | None = None
+            with tempfile.TemporaryDirectory(prefix="diff-lint-") as tmp:
+                out_path = Path(tmp) / "lint.out"
+                diff_file = Path(tmp) / "combined.diff"
+                diff_file.write_bytes(diff_bytes)
+                stream = str(lane.get("stream") or "stdout")
+                lane_format = str(lane.get("format") or "sarif")
+                errorformat = lane.get("errorformat")
+                file_stdin = bool(lane.get("fileStdin"))
+                filter_mode = FILTER_MODES.get(mode, "added")
+                reporter = "rdjsonl" if args.format != "sarif" else "sarif"
+
+                reviewdog_argv = reviewdog_argv_for(
+                    reviewdog, lane_format, errorformat, reporter, filter_mode, diff_file
+                )
+
+                if file_stdin:
+                    # One linter run per file, file bytes on stdin. Each
+                    # run's diagnostics are filtered independently so a
+                    # tool that only accepts a single stdin file (statix)
+                    # still scopes findings to the file it linted.
+                    for rel in files:
+                        try:
+                            payload = (Path(repo_root) / rel).read_bytes()
+                        except OSError:
+                            continue
+                        lint = run(
+                            expand_command(
+                                command, rel, [rel], out_path, config_path, repo_root
+                            ),
+                            timeout=LINT_TIMEOUT_SECS,
+                            stdin_bytes=payload,
+                            cwd=repo_root,
+                            env=env,
+                        )
+                        raw = read_out_file(out_path)
+                        out_path.unlink(missing_ok=True)
+                        if not raw and lint is not None:
+                            raw = lint.stderr if stream == "stderr" else lint.stdout
+                        collect_findings(
+                            raw,
+                            reviewdog_argv,
+                            repo_root,
+                            env,
+                            name,
+                            args.format,
+                            findings_all,
+                            collected_findings,
+                            sarif_runs,
+                        )
+                else:
                     lint = run(
                         expand_command(
-                            command, rel, [rel], out_path, config_path, repo_root
+                            command, files[0], files, out_path, config_path, repo_root
                         ),
                         timeout=LINT_TIMEOUT_SECS,
-                        stdin_bytes=payload,
                         cwd=repo_root,
                         env=env,
                     )
-                    raw = read_out_file(out_path)
-                    out_path.unlink(missing_ok=True)
-                    if not raw and lint is not None:
-                        raw = lint.stderr if stream == "stderr" else lint.stdout
-                    collect_findings(
-                        raw,
-                        reviewdog_argv,
-                        repo_root,
-                        env,
-                        name,
-                        args.format,
-                        findings_all,
-                        collected_findings,
-                        sarif_runs,
-                    )
-            else:
-                lint = run(
-                    expand_command(
-                        command, files[0], files, out_path, config_path, repo_root
-                    ),
-                    timeout=LINT_TIMEOUT_SECS,
-                    cwd=repo_root,
-                    env=env,
-                )
-                raw_bytes = read_out_file(out_path)
-                if not raw_bytes and lint is not None:
-                    raw_bytes = lint.stderr if stream == "stderr" else lint.stdout
-                if raw_bytes:
-                    collect_findings(
-                        raw_bytes,
-                        reviewdog_argv,
-                        repo_root,
-                        env,
-                        name,
-                        args.format,
-                        findings_all,
-                        collected_findings,
-                        sarif_runs,
-                    )
-            if collected_findings:
-                report_text = format_text(name, collected_findings)
+                    raw_bytes = read_out_file(out_path)
+                    if not raw_bytes and lint is not None:
+                        raw_bytes = lint.stderr if stream == "stderr" else lint.stdout
+                    if raw_bytes:
+                        collect_findings(
+                            raw_bytes,
+                            reviewdog_argv,
+                            repo_root,
+                            env,
+                            name,
+                            args.format,
+                            findings_all,
+                            collected_findings,
+                            sarif_runs,
+                        )
+                if collected_findings:
+                    report_text = format_text(name, collected_findings)
 
-        if report_text:
-            reports.append(report_text[:MAX_REPORT])
+            if report_text:
+                reports.append(report_text[:MAX_REPORT])
 
     if args.format == "json":
         if findings_all:

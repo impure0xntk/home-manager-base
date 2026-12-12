@@ -535,9 +535,71 @@ def real_shellcheck_suite() -> None:
             tmp2.cleanup()
 
 
+def submodule_suite() -> None:
+    if not REVIEWDOG:
+        print("skip submodule suite (reviewdog not found)")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        sub_tmp, sub = make_repo({"A.java": "class A {\n\tint old;\n}\n"})
+        super_tmp, super_repo = make_repo({"top.txt": "top\n"})
+        try:
+            git(
+                super_repo,
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                str(sub),
+                "sub",
+            )
+            git(super_repo, "commit", "-qm", "add submodule")
+            linter = tmp_path / "fake_lint.py"
+            linter.write_text(FAKE_LINTER, encoding="utf-8")
+            registry = tmp_path / "registry.json"
+            write_registry(
+                registry,
+                {
+                    "java-style": {
+                        "extensions": [".java"],
+                        "command": [sys.executable, str(linter), "{files}"],
+                        "mode": "added",
+                    }
+                },
+            )
+            target = super_repo / "sub" / "A.java"
+            target.write_text(
+                "class A {\n\tint old;\n  void m() {\n    // BAD new\n  }\n}\n",
+                encoding="utf-8",
+            )
+            # Without --targets the superproject diff is pointer-only:
+            # the finding stays hidden (the pre-fix behaviour).
+            proc = run_runner(registry, super_repo)
+            check(
+                "submodule-hidden-without-targets",
+                proc.returncode == 0 and proc.stdout.strip() == b"",
+                proc.stdout.decode() + proc.stderr.decode(),
+            )
+            # With --targets the submodule is linted in its own repo:
+            # the new BAD line surfaces, the old tab line does not.
+            proc = run_runner(registry, super_repo, ["--targets", str(target)])
+            out = proc.stdout.decode("utf-8", "replace")
+            check(
+                "submodule-target-reports-added-only",
+                "A.java:4" in out and "A.java:2" not in out,
+                out + proc.stderr.decode(),
+            )
+            check("submodule-target-exit1", proc.returncode == 1, str(proc.returncode))
+        finally:
+            sub_tmp.cleanup()
+            super_tmp.cleanup()
+
+
 def main() -> int:
     fake_lane_suite()
     generic_lane_suite()
+    submodule_suite()
     real_ruff_suite()
     real_hadolint_suite()
     real_shellcheck_suite()

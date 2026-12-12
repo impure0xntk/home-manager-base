@@ -236,7 +236,20 @@ let
     name = "diff-lint-check-posttooluse";
     text = ''
       payload=$(cat)
-      report=$(${lib.getExe diffLintCheck} --repo "$(printf '%s' "$payload" | ${pkgs.jq}/bin/jq -r '.cwd // .working_dir // "."' 2>/dev/null || echo .)" 2>/dev/null) || true
+      cwd=$(printf '%s' "$payload" | ${pkgs.jq}/bin/jq -r '.cwd // .working_dir // "."' 2>/dev/null || echo .)
+      # Resolve the edited file's own repository (a submodule included)
+      # so the runner lints there, not in the superproject whose diff
+      # only carries the submodule pointer.
+      target=$(printf '%s' "$payload" | ${pkgs.jq}/bin/jq -r '([.. | objects | (.file_path // .path // .filePath // empty)] + [.. | strings | capture("^\\*\\*\\* (?:Add|Update|Delete) File: (?<f>.+)"; "m")?.f // empty]) | first // empty' 2>/dev/null)
+      if [ -n "$target" ]; then
+        case "$target" in
+          /*) ;;
+          *) target="$cwd/$target" ;;
+        esac
+        report=$(${lib.getExe diffLintCheck} --repo "$cwd" --targets "$target" 2>/dev/null) || true
+      else
+        report=$(${lib.getExe diffLintCheck} --repo "$cwd" 2>/dev/null) || true
+      fi
       [ -n "$report" ] || exit 0
       ${pkgs.jq}/bin/jq -cn --arg context "$report" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $context}}'
     '';
@@ -251,10 +264,26 @@ let
       # jcode post_tool_feedback: stdin is the bare tool input, which
       # carries no cwd; JCODE_HOOK_CWD (when the harness sets it) is
       # the working directory, and the current directory is the
-      # fallback the generic runner already defaults to.
-      ${lib.getExe diffLintCheck} --repo "''${JCODE_HOOK_CWD:-.}" "$@" || true
+      # fallback the generic runner already defaults to. The edited
+      # file (stdin file_path, else JCODE_HOOK_TOUCHED_PATHS) picks its
+      # own repository, so a submodule edit is linted there instead of
+      # in the superproject that only carries its pointer.
+      cwd="''${JCODE_HOOK_CWD:-.}"
+      target=$(cat | ${pkgs.jq}/bin/jq -r '([.. | objects | (.file_path // .path // .filePath // empty)] + [.. | strings | capture("^\\*\\*\\* (?:Add|Update|Delete) File: (?<f>.+)"; "m")?.f // empty]) | first // empty' 2>/dev/null)
+      if [ -z "$target" ]; then
+        target=$(printf '%s' "''${JCODE_HOOK_TOUCHED_PATHS:-}" | head -n 1)
+      fi
+      if [ -n "$target" ]; then
+        case "$target" in
+          /*) ;;
+          *) target="$cwd/$target" ;;
+        esac
+        ${lib.getExe diffLintCheck} --repo "$cwd" --targets "$target" "$@" || true
+      else
+        ${lib.getExe diffLintCheck} --repo "$cwd" "$@" || true
+      fi
     '';
-    runtimeInputs = [ pkgs.coreutils ];
+    runtimeInputs = [ pkgs.coreutils pkgs.jq ];
   };
 in
 {

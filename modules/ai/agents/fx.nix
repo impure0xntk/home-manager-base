@@ -190,11 +190,21 @@ let
     name = "diff-lint-check-for-fx";
     text = ''
       payload=$(cat)
-      report=$(printf '%s' "$payload" | ${lib.getExe harness.hooks.diffLintCheck.package} --repo "$(printf '%s' "$payload" | ${pkgs.jq}/bin/jq -r '.cwd // .working_dir // "."' 2>/dev/null || echo .)" 2>/dev/null) || true
+      cwd=$(printf '%s' "$payload" | ${pkgs.jq}/bin/jq -r '.cwd // .working_dir // "."' 2>/dev/null || echo .)
+      target=$(printf '%s' "$payload" | ${pkgs.jq}/bin/jq -r '([.. | objects | (.file_path // .path // .filePath // empty)] + [.. | strings | capture("^\\*\\*\\* (?:Add|Update|Delete) File: (?<f>.+)"; "m")?.f // empty]) | first // empty' 2>/dev/null)
+      if [ -n "$target" ]; then
+        case "$target" in
+          /*) ;;
+          *) target="$cwd/$target" ;;
+        esac
+        report=$(printf '%s' "$payload" | ${lib.getExe harness.hooks.diffLintCheck.package} --repo "$cwd" --targets "$target" 2>/dev/null) || true
+      else
+        report=$(printf '%s' "$payload" | ${lib.getExe harness.hooks.diffLintCheck.package} --repo "$cwd" 2>/dev/null) || true
+      fi
       [ -n "$report" ] || exit 0
       ${pkgs.jq}/bin/jq -cn --arg context "$report" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $context}}'
     '';
-    runtimeInputs = [ pkgs.jq ];
+    runtimeInputs = [ pkgs.jq pkgs.coreutils ];
   };
 
   harnessHooks = lib.filterAttrs (_: groups: groups != [ ]) (
