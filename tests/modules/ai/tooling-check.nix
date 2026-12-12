@@ -242,8 +242,10 @@ let
         )
       );
   javaDiffLane = diffLintLanes.java-0 or { };
+  javaPmdDiffLane = diffLintLanes.java-1 or { };
   javaDiffLanesPresent = diffLintLanes ? java-0;
   javaDiffCommand = javaDiffLane.command or [ ];
+  javaPmdCommand = javaPmdDiffLane.command or [ ];
 in
 {
   config = {
@@ -488,6 +490,18 @@ in
           && lib.any (c: c == "{config}") javaDiffCommand
           && (javaDiffLane.config or null) != null;
         message = "java must declare a diff-scoped checkstyle SARIF lane (added mode, {files}/{config} placeholders, bundled config).";
+      }
+      {
+        assertion =
+          (javaPmdDiffLane.mode or null) == "added"
+          && lib.any (c: lib.hasSuffix "pmd" c) javaPmdCommand
+          && lib.any (c: c == "check") javaPmdCommand
+          && lib.any (c: c == "category/java/bestpractices.xml") javaPmdCommand
+          && lib.any (c: c == "sarif") javaPmdCommand
+          && lib.any (c: c == "{files}") javaPmdCommand
+          && lib.any (c: c == "--no-cache") javaPmdCommand
+          && !lib.elem "--apply" javaPmdCommand;
+        message = "java must declare a report-only diff-scoped PMD SARIF lane (added mode, bestpractices ruleset, no cache, never an auto-fix).";
       }
       {
         # python is syntaxOnly in this test: its tooling-check lanes

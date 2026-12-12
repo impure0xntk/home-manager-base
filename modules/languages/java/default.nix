@@ -141,15 +141,15 @@ in {
         scope = "range";
         rewrite = "rewrite";
       };
-      # Diff-scoped style lane: the linter runs on the repository's
+      # Diff-scoped lanes below: the linters run on the repository's
       # changed Java files only and reviewdog keeps findings on
       # changed lines, so pre-existing style debt in a large codebase
       # never surfaces. Independent of syntaxOnly (which drops the
       # whole-file PMD/formatter lanes above): a syntaxOnly project
-      # still gets this gate. The project's own checkstyle.xml wins
+      # still gets these gates. The project's own checkstyle.xml wins
       # over the bundled fallback, and no build system is involved
       # (mixed Maven/Gradle repos run the same command), which keeps
-      # the lane build-free.
+      # the lanes build-free. Both are report-only; nothing rewrites.
       diffLint = [
         {
           extensions = [ ".java" ];
@@ -169,6 +169,24 @@ in {
             "config/checkstyle.xml"
             ".checkstyle.xml"
           ];
+        }
+        {
+          # PMD best-practices, report-only: SARIF out, reviewdog
+          # keeps only findings on added lines, and nothing here
+          # rewrites the file. Single-file analysis needs no build
+          # or classpath for these rules.
+          extensions = [ ".java" ];
+          command = [
+            "${lib.getExe pmd}"
+            "check"
+            "{files}"
+            "-R"
+            "category/java/bestpractices.xml"
+            "-f"
+            "sarif"
+            "--no-cache"
+          ];
+          mode = "added";
         }
       ];
     };
