@@ -20,7 +20,8 @@ Consumer contract (never rename these outputs):
 | `homeManagerModules.<system>.myHomePlatform.<platform>` | same | standalone users |
 | `checks.<system>.homeManagerModules` | derivation | CI |
 | `checks.<system>.nixosModules` | derivation | CI |
-| `checks.<system>.vmHomeManager` | VM integration test (`testers.runNixOSTest`) | CI (skips without KVM) |
+| `checks.<system>.vmHomeManagerMinimal` | VM integration test, minimal config (`testers.runNixOSTest`) | CI (skips without KVM) |
+| `checks.<system>.vmHomeManagerDevelopment` | VM integration test, development-environment config (`testers.runNixOSTest`) | CI (skips without KVM) |
 
 Note the asymmetry: **inside NixOS, the overlays must be imported separately** from
 `myHomeModules` because `nixpkgs` is fixed by the NixOS side. In standalone Home Manager,
@@ -55,7 +56,8 @@ modules/
 tests/
   flake/home-manager.nix     # checks.<system>.homeManagerModules
   flake/nixos.nix            # checks.<system>.nixosModules
-  vm/home-manager.nix        # checks.<system>.vmHomeManager (NixOS VM test)
+  vm/minimal.nix             # checks.<system>.vmHomeManagerMinimal (NixOS VM test)
+  vm/development.nix         # checks.<system>.vmHomeManagerDevelopment (NixOS VM test)
   modules/**/*.nix           # extra modules injected into those evaluations
 ```
 
@@ -241,7 +243,7 @@ weaken every host.
   `nixosModules.${system}.myHomeModules` and must re-declare
   `nixpkgs.overlays = self.nixosModules.${system}.nixpkgs.overlays;` because `nixpkgs` is inherited
   from the NixOS side.
-- `tests/vm/home-manager.nix` → `checks.<system>.vmHomeManager`.
+- `tests/vm/minimal.nix` → `checks.<system>.vmHomeManagerMinimal`.
   `pkgs.testers.runNixOSTest` boots a NixOS node with
   `home-manager.nixosModules.home-manager` and a real user, so Home Manager
   activation actually runs (the two checks above only build an
@@ -253,6 +255,14 @@ weaken every host.
   covered at build time by `nixosModules` check, and enabling it here
   would pull agent package builds into every VM run. The test driver
   skips the test on hosts without `/dev/kvm`.
+- `tests/vm/development.nix` → `checks.<system>.vmHomeManagerDevelopment`.
+  minimal copied and extended with the `my.home.*` options nixos-reactor
+  enables for the development environment (admin user) and the work product profile
+  (java/sql languages), so the real-machine surface runs inside the VM.
+  Credentials are deliberately not evaluated: no sops secrets, no API
+  keys, loopback providers/hub only, `desktop`/`zed-wsl` off (needs a
+  display or WSL interop the VM has neither), and `mcpfs.enable` left off
+  so the resident mount services do not try to reach the hub at boot.
 
 To add a test, create `tests/modules/<path>/<name>.nix` and append the module to the `modules = [ … ]`
 list in the corresponding `tests/flake/*.nix`. `tests/modules/ai/harness-skills.nix` (asserts a

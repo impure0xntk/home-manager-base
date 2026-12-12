@@ -259,11 +259,11 @@
         "zed-extensions": "zed-extensions"
       },
       "locked": {
-        "lastModified": 1796569592,
-        "narHash": "sha256-s5Iz7uPFSnOwVpCnD2sx4IBhbO29nWYwD/Ytt7j7fZo=",
+        "lastModified": 1796910778,
+        "narHash": "sha256-xq1A1VnY7lq81BEdOEZmsnxPdE2Dj7iKnwZdwwRsVWI=",
         "owner": "impure0xntk",
         "repo": "nix-pkgs",
-        "rev": "2baa526da7ba47d2546d70e3776f0941bed45910",
+        "rev": "641d27a97e8a9b0ed90069443bd18dcba2f59b7d",
         "type": "github"
       },
       "original": {

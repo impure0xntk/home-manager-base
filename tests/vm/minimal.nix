@@ -6,7 +6,9 @@
   home-manager,
 }:
 
-# VM integration test. The other checks (tests/flake/*.nix) only build a
+# Minimal VM integration test: the lean module set used when first
+# wiring up home-manager-base, kept as the smallest-configuration
+# baseline. The other checks (tests/flake/*.nix) only build a
 # home-manager activationPackage; this one boots a NixOS node with the
 # home-manager NixOS module and lets Home Manager activation actually run
 # against a real user account, which is how nixos-reactor consumes
@@ -15,6 +17,7 @@
 # (shell language + native-linux platform, as in tests/flake/nixos.nix):
 # the full ai/* set is already covered at build time by that check, and
 # enabling it here would pull agent package builds into every VM run.
+# Real-machine coverage lives in tests/vm/development.nix.
 # https://wiki.nixos.org/wiki/NixOS_VM_tests
 let
   # runNixOSTest instantiates pkgs from the test driver's own nixpkgs and
@@ -25,7 +28,7 @@ let
   pkgsWithOverlays = builtins.foldl' (accPkgs: ov: accPkgs.extend ov) pkgs self.nixosModules.${system}.nixpkgs.overlays;
 in
 pkgsWithOverlays.testers.runNixOSTest {
-  name = "home-manager-base";
+  name = "home-manager-base-minimal";
 
   # nix-lib lib carries lib.my.* helpers the modules call; same wiring
   # as nixos-base's VM tests (node.specialArgs).
@@ -56,7 +59,7 @@ pkgsWithOverlays.testers.runNixOSTest {
         };
 
         my.home = {
-          networks.hostname = "mx";
+          networks.hostname = "localhost";
           languages.shell.enable = true;
         };
       };

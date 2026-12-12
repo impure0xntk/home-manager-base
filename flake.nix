@@ -123,10 +123,14 @@
         # here with the switch left off.
         homeManagerModulesMcpfsOff = import ./tests/flake/home-manager-mcpfs-off.nix {inherit pkgs lib system self home-manager;};
         nixosModules = import ./tests/flake/nixos.nix {inherit pkgs lib system self home-manager;};
-        # VM integration test (testers.runNixOSTest): boots a NixOS node and
-        # runs real Home Manager activation, unlike the activationPackage
-        # builds above. Skips automatically where /dev/kvm is unavailable.
-        vmHomeManager = import ./tests/vm/home-manager.nix {inherit pkgs lib system self home-manager;};
+        # VM integration tests (testers.runNixOSTest): boot a NixOS node
+        # and run real Home Manager activation, unlike the
+        # activationPackage builds above. Skips automatically where
+        # /dev/kvm is unavailable. minimal is the lean baseline;
+        # development replicates the nixos-reactor development
+        # environment my.home.* options (credentials excluded).
+        vmHomeManagerMinimal = import ./tests/vm/minimal.nix {inherit pkgs lib system self home-manager;};
+        vmHomeManagerDevelopment = import ./tests/vm/development.nix {inherit pkgs lib system self home-manager;};
       };
     });
 }
