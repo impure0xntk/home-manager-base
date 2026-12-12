@@ -20,6 +20,7 @@ Consumer contract (never rename these outputs):
 | `homeManagerModules.<system>.myHomePlatform.<platform>` | same | standalone users |
 | `checks.<system>.homeManagerModules` | derivation | CI |
 | `checks.<system>.nixosModules` | derivation | CI |
+| `checks.<system>.vmHomeManager` | VM integration test (`testers.runNixOSTest`) | CI (skips without KVM) |
 
 Note the asymmetry: **inside NixOS, the overlays must be imported separately** from
 `myHomeModules` because `nixpkgs` is fixed by the NixOS side. In standalone Home Manager,
@@ -54,7 +55,8 @@ modules/
 tests/
   flake/home-manager.nix     # checks.<system>.homeManagerModules
   flake/nixos.nix            # checks.<system>.nixosModules
-  modules/**/*.nix           # extra modules injected into those two evaluations
+  vm/home-manager.nix        # checks.<system>.vmHomeManager (NixOS VM test)
+  modules/**/*.nix           # extra modules injected into those evaluations
 ```
 
 `modules/` is **auto-discovered** by `createModules` through
@@ -230,8 +232,8 @@ weaken every host.
 
 ## 5. Tests
 
-`checks.<system>` has exactly two derivations, both built by
-`home-manager.lib.homeManagerConfiguration`:
+`checks.<system>` has three derivations built by
+`home-manager.lib.homeManagerConfiguration`, plus one VM integration test:
 
 - `tests/flake/home-manager.nix` → `checks.<system>.homeManagerModules`. Uses
   `homeManagerModules.${system}.myHomeModules` **and** `.myHomePlatform.native-linux`.
@@ -239,6 +241,18 @@ weaken every host.
   `nixosModules.${system}.myHomeModules` and must re-declare
   `nixpkgs.overlays = self.nixosModules.${system}.nixpkgs.overlays;` because `nixpkgs` is inherited
   from the NixOS side.
+- `tests/vm/home-manager.nix` → `checks.<system>.vmHomeManager`.
+  `pkgs.testers.runNixOSTest` boots a NixOS node with
+  `home-manager.nixosModules.home-manager` and a real user, so Home Manager
+  activation actually runs (the two checks above only build an
+  activationPackage). Overlays cannot be set inside the node
+  (`nixpkgs.config`/`overlays` are readOnly under `runNixOSTest`), so they
+  are applied to the driver pkgs with `pkgs.extend` — same pattern as
+  nixos-base's `pkgsWith*` tests. Module set is lean (`languages.shell` +
+  `native-linux` platform) on purpose: the full `ai/*` set is already
+  covered at build time by `nixosModules` check, and enabling it here
+  would pull agent package builds into every VM run. The test driver
+  skips the test on hosts without `/dev/kvm`.
 
 To add a test, create `tests/modules/<path>/<name>.nix` and append the module to the `modules = [ … ]`
 list in the corresponding `tests/flake/*.nix`. `tests/modules/ai/harness-skills.nix` (asserts a
