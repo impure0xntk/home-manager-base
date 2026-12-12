@@ -103,6 +103,12 @@ let
     '';
   };
 
+  # Bundled fallback for the diff-scoped Java lane below. A project
+  # checkstyle.xml in the edited repository wins over it (see
+  # configFile), so this file only has to be a sane conservative
+  # default, not the last word on style.
+  bundledCheckstyleXml = pkgs.writeText "checkstyle.xml" (builtins.readFile ./checkstyle.xml);
+
   # Use community fork of palantir-java-format, for all deps jar.
   open-java-format = pkgs.fetchurl {
     url = "https://github.com/openjavaformat/open-java-format/releases/download/2.98.0.6/open-java-format-2.98.0.6-all.jar";
@@ -135,6 +141,36 @@ in {
         scope = "range";
         rewrite = "rewrite";
       };
+      # Diff-scoped style lane: the linter runs on the repository's
+      # changed Java files only and reviewdog keeps findings on
+      # changed lines, so pre-existing style debt in a large codebase
+      # never surfaces. Independent of syntaxOnly (which drops the
+      # whole-file PMD/formatter lanes above): a syntaxOnly project
+      # still gets this gate. The project's own checkstyle.xml wins
+      # over the bundled fallback, and no build system is involved
+      # (mixed Maven/Gradle repos run the same command), which keeps
+      # the lane build-free.
+      diffLint = [
+        {
+          extensions = [ ".java" ];
+          command = [
+            "${lib.getExe pkgs.checkstyle}"
+            "-c"
+            "{config}"
+            "-f"
+            "sarif"
+            "{files}"
+          ];
+          mode = "added";
+          config = "${bundledCheckstyleXml}";
+          configFile = [
+            "checkstyle.xml"
+            "config/checkstyle/checkstyle.xml"
+            "config/checkstyle.xml"
+            ".checkstyle.xml"
+          ];
+        }
+      ];
     };
 
     home.packages = (

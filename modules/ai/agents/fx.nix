@@ -172,12 +172,25 @@ let
   # tooling-check speaks to Claude clients on stdout and to the rest on
   # stderr, and blocks through `decision` only where the client honours it.
   # fx neither reads its stderr nor honours a PostToolUse block, so the
-  # report is carried back as text the model can act on.
+  # report is carried back as text the model can act on. diff-lint-check
+  # is the generic runner (plain text on stdout, no agent dialect), so
+  # this wrapper only echoes the payload for its cwd and wraps stdout.
   toolingCheckForFx = pkgs.writeShellApplication {
     name = "tooling-check-for-fx";
     text = ''
       payload=$(cat)
       report=$(printf '%s' "$payload" | ${lib.getExe harness.hooks.toolingCheck.package} 2>&1 >/dev/null) || true
+      [ -n "$report" ] || exit 0
+      ${pkgs.jq}/bin/jq -cn --arg context "$report" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $context}}'
+    '';
+    runtimeInputs = [ pkgs.jq ];
+  };
+
+  diffLintCheckForFx = pkgs.writeShellApplication {
+    name = "diff-lint-check-for-fx";
+    text = ''
+      payload=$(cat)
+      report=$(printf '%s' "$payload" | ${lib.getExe harness.hooks.diffLintCheck.package} --repo "$(printf '%s' "$payload" | ${pkgs.jq}/bin/jq -r '.cwd // .working_dir // "."' 2>/dev/null || echo .)" 2>/dev/null) || true
       [ -n "$report" ] || exit 0
       ${pkgs.jq}/bin/jq -cn --arg context "$report" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $context}}'
     '';
@@ -238,6 +251,11 @@ let
               type = "command";
               command = lib.getExe toolingCheckForFx;
               timeout = 60;
+            }
+            {
+              type = "command";
+              command = lib.getExe diffLintCheckForFx;
+              timeout = 180;
             }
           ];
         }

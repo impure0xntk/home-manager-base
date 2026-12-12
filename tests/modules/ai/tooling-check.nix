@@ -28,6 +28,9 @@
 let
   harness = config.my.home.ai.harness;
   toolingCheck = lib.getExe harness.hooks.toolingCheck.package;
+  diffLintCheck = lib.getExe harness.hooks.diffLintCheck.package;
+  diffLintCheckPostToolUse = lib.getExe harness.hooks.diffLintCheckPostToolUse.package;
+  diffLintCheckFeedback = lib.getExe harness.hooks.diffLintCheckFeedback.package;
 
   hookCommands = entries: lib.flatten (map (entry: map (hook: hook.command) entry.hooks) entries);
 
@@ -208,6 +211,39 @@ let
   matcherCovers = ext: gooseMatcher != "" && lib.hasInfix (lib.removePrefix "." ext) gooseMatcher;
 
   toolingWrapper = builtins.readFile (harness.hooks.toolingCheck.package + "/bin/tooling-check");
+  diffLintWrapper = builtins.readFile (harness.hooks.diffLintCheck.package + "/bin/diff-lint-check");
+  diffLintPostToolUseWrapper = builtins.readFile (
+    harness.hooks.diffLintCheckPostToolUse.package + "/bin/diff-lint-check-posttooluse"
+  );
+  diffLintFeedbackWrapper = builtins.readFile (
+    harness.hooks.diffLintCheckFeedback.package + "/bin/diff-lint-check-feedback"
+  );
+
+  # The projected diff-lint registry, mirrors hooks.nix: one lane per
+  # declared diffLint entry, named <lang>-<index>, independent of
+  # syntaxOnly (python is syntaxOnly in this test but declares no
+  # diffLint; java declares one and must keep it).
+  diffLintLanes =
+    lib.concatMapAttrs
+      (
+        lang: tooling:
+        lib.listToAttrs (
+          lib.imap0 (
+            index: lane:
+            lib.nameValuePair "${lang}-${toString index}" (
+              lib.filterAttrs (_: v: v != null && v != [ ] && v != { }) lane
+            )
+          ) (tooling.diffLint or [ ])
+        )
+      )
+      (
+        lib.filterAttrs (_: tooling: tooling != null && (tooling.diffLint or [ ]) != [ ]) (
+          lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages
+        )
+      );
+  javaDiffLane = diffLintLanes.java-0 or { };
+  javaDiffLanesPresent = diffLintLanes ? java-0;
+  javaDiffCommand = javaDiffLane.command or [ ];
 in
 {
   config = {
@@ -418,6 +454,47 @@ in
           "sql"
         ];
         message = "every enabled language lane must keep the {file} placeholder for hook-time substitution.";
+      }
+      {
+        assertion = lib.elem diffLintCheckPostToolUse commonPost;
+        message = "common plugin must run the diff-lint PostToolUse adapter on PostToolUse (codex).";
+      }
+      {
+        assertion =
+          lib.hasInfix "diff-lint-registry.json" diffLintWrapper
+          && lib.hasInfix "diff-lint-check.py" diffLintWrapper
+          && lib.hasInfix "reviewdog" diffLintWrapper
+          && !lib.hasInfix "diff-lint-filter.py" diffLintWrapper
+          && !lib.hasInfix "JCODE_HOOK" diffLintWrapper;
+        message = "the packaged diff-lint-check wrapper must embed the generated registry and the runner, pass the nixpkgs reviewdog binary, carry no custom filter script, and stay agent-independent (no JCODE_* env reads in the generic runner).";
+      }
+      {
+        assertion =
+          lib.hasInfix "diff-lint-check" diffLintPostToolUseWrapper
+          && lib.hasInfix "additionalContext" diffLintPostToolUseWrapper;
+        message = "the PostToolUse adapter must carry the generic runner's report as additionalContext.";
+      }
+      {
+        assertion = lib.hasInfix "JCODE_HOOK_CWD" diffLintFeedbackWrapper;
+        message = "the feedback adapter must resolve the session directory from JCODE_HOOK_CWD.";
+      }
+      {
+        assertion =
+          javaDiffLanesPresent
+          && (javaDiffLane.mode or null) == "added"
+          && lib.any (c: lib.hasSuffix "checkstyle" c) javaDiffCommand
+          && lib.any (c: c == "sarif") javaDiffCommand
+          && lib.any (c: c == "{files}") javaDiffCommand
+          && lib.any (c: c == "{config}") javaDiffCommand
+          && (javaDiffLane.config or null) != null;
+        message = "java must declare a diff-scoped checkstyle SARIF lane (added mode, {files}/{config} placeholders, bundled config).";
+      }
+      {
+        # python is syntaxOnly in this test: its tooling-check lanes
+        # drop, but a diffLint lane (none declared here) would survive;
+        # java's lane surviving proves the projection is independent.
+        assertion = javaDiffLanesPresent && (lang "java").formatter.scope == "range";
+        message = "syntaxOnly must not drop java diff-lint lanes (projection independent of the tooling-check registry).";
       }
     ];
   };

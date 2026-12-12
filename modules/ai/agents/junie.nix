@@ -118,6 +118,11 @@ let
             command = lib.getExe harness.hooks.toolingCheck.package;
             timeout = 60;
           }
+          {
+            type = "command";
+            command = lib.getExe harness.hooks.diffLintCheckPostToolUse.package;
+            timeout = 180;
+          }
         ];
       }
     ];

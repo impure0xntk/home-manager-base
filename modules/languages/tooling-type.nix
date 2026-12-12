@@ -32,10 +32,13 @@ lib.types.submodule {
         true the harness drops diagnostics, formatter (including any
         rewrite/auto-fix) and the tree-sitter second signal from the
         registry, keeping the declared `syntax` lane (or, when the
-        language declares none, the blocking tree-sitter gate). Use it
-        where a formatter would force edits the user did not ask for,
-        or where format findings would be noise (for example when no
-        diff-scoped lint is available to judge them against).
+        language declares none, the blocking tree-sitter gate). Diff-
+        scoped lint lanes (`diffLint` below) are kept even then: they
+        report only on changed lines, so they are not the whole-file
+        noise this opt-out exists to avoid. Use it where a formatter
+        would force edits the user did not ask for, or where format
+        findings would be noise (for example when no diff-scoped lint
+        is available to judge them against).
       '';
     };
     syntax = lib.mkOption {
@@ -124,6 +127,69 @@ lib.types.submodule {
         }
       );
       default = null;
+    };
+    diffLint = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.submodule {
+          options = {
+            extensions = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              description = "File extensions (with dot) whose changed files this lane lints.";
+            };
+            command = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              description = ''
+                Linter argv run on the changed files only, emitting
+                diagnostics in the lane's `format` (default SARIF).
+                `{files}` expands to the changed files (staged,
+                unstaged and untracked), `{repo}` to the repository
+                root, `{config}` to the resolved lint config (see
+                `config` / `configFile`), and `{sarifOut}` to a temp
+                file the linter may write SARIF to instead of stdout.
+                Findings are filtered to changed lines by reviewdog
+                and reported without ever blocking the edit flow.
+              '';
+            };
+            format = lib.mkOption {
+              type = lib.types.str;
+              default = "sarif";
+              description = "reviewdog input format for this lane's linter output (`-f`), e.g. sarif, checkstyle, or an errorformat name from `reviewdog -list` / `-efm`.";
+            };
+            mode = lib.mkOption {
+              type = lib.types.enum [
+                "added"
+                "context"
+                "file"
+              ];
+              default = "added";
+              description = "Which findings survive reviewdog's filter: added lines only, added lines widened by the diff context, or every finding in a changed file.";
+            };
+            config = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description = "Bundled default lint config (store path), substituted for `{config}` when no `configFile` candidate exists in the repository.";
+            };
+            configFile = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "Repository-relative lint config candidates, in priority order; the first that exists in the edited repository wins over the bundled `config`, so a project keeps its own style rules.";
+            };
+            env = lib.mkOption {
+              type = lib.types.attrsOf lib.types.str;
+              default = { };
+              description = "Extra environment variables for the linter process.";
+            };
+          };
+        }
+      );
+      default = [ ];
+      description = ''
+        Diff-scoped lint lanes projected into the harness diff-lint
+        registry (separate from the per-edit tooling-check registry):
+        the hook runs the declared SARIF linter on the repository's
+        changed files and reports only the findings that land on
+        changed lines. Report-only by contract.
+      '';
     };
   };
 }

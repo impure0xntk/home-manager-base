@@ -27,6 +27,25 @@
 # and format checks are reported without blocking; only range formatters
 # (Java) rewrite, and only the edited lines.
 #
+# diff-lint-check is the repository-scoped sibling: languages declare
+# SARIF linter lanes under my.home.languages.<lang>.tooling.diffLint
+# (types in modules/languages/tooling-type.nix), and this module only
+# projects them into a second registry. The generic runner
+# (hooks/diff-lint-check.py) is agent-independent: it re-derives the
+# change set from Git on every run (staged, unstaged, untracked), runs
+# each linter on the changed files only, and lets reviewdog (nixpkgs)
+# keep only the findings on changed lines, so a large codebase's
+# pre-existing violations never surface. It prints plain
+# text (or JSON/SARIF with --format) on stdout and exits 0 when there
+# is nothing to report, 1 with findings, 2 on a usage error; a missing
+# linter or a non-repository directory skips the lane silently with
+# exit 0. Unlike the tooling-check registry, syntaxOnly does not drop
+# diff-scoped lanes - they are exactly the findings a syntaxOnly
+# language can still safely receive. The agent modules below wrap the
+# generic runner into each agent's hook dialect (PostToolUse
+# additionalContext, jcode feedback text, fx payload echo); that
+# adaptation lives with the agents, never in the runner.
+#
 # The scripts under hooks/ are packaged here so both agent modules point at a
 # single store path. `writeShellApplication` prepends its runtimeInputs to an
 # inherited PATH, so anything a script shells out to has to be declared there:
@@ -162,6 +181,81 @@ let
       pkgs.git
     ];
   };
+  # Diff-scoped lint registry: one lane per declared diffLint entry,
+  # named <lang>-<index> so a language can declare several linters.
+  # The projection is deliberately independent of tooling-check's
+  # syntaxOnly filtering: a language that opts out of whole-file
+  # diagnostics/formatting still receives changed-line findings.
+  diffLintLanes =
+    lib.concatMapAttrs
+      (
+        lang: tooling:
+        lib.listToAttrs (
+          lib.imap0 (
+            index: lane:
+            lib.nameValuePair "${lang}-${toString index}" (
+              lib.filterAttrs (_: v: v != null && v != [ ] && v != { }) lane
+            )
+          ) (tooling.diffLint or [ ])
+        )
+      )
+      (
+        # config.my.home.languages values are the per-language option
+        # sets; the declared lanes live under their `tooling` option,
+        # exactly as languageToolings maps them above.
+        lib.filterAttrs (_: tooling: tooling != null && (tooling.diffLint or [ ]) != [ ]) (
+          lib.mapAttrs (_: lang: lang.tooling or null) config.my.home.languages
+        )
+      );
+  diffLintRegistry = pkgs.writeText "diff-lint-registry.json" (
+    builtins.toJSON { lanes = diffLintLanes; }
+  );
+  diffLintCheckScript = pkgs.writeText "diff-lint-check.py" (
+    builtins.readFile ./hooks/diff-lint-check.py
+  );
+  diffLintCheck = pkgs.writeShellApplication {
+    name = "diff-lint-check";
+    text = ''
+      exec ${lib.getExe pkgs.python3} ${diffLintCheckScript} ${diffLintRegistry} --reviewdog ${lib.getExe pkgs.reviewdog} "$@"
+    '';
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.git
+      pkgs.reviewdog
+    ];
+  };
+  # Agent-dialect adapters route the generic runner's plain-text
+  # report into each hook shape without teaching the runner about
+  # agents: the Claude-dialect PostToolUse hooks (common plugin,
+  # qwen-code, junie, zerostack) carry it as additionalContext, and
+  # jcode's post_tool_feedback takes it as plain stdout text. Both are
+  # thin shells over diffLintCheck; fx keeps its own stdin-echo
+  # wrapper in modules/ai/agents/fx.nix because it ignores stderr and
+  # needs the payload file path only as a working directory.
+  diffLintCheckPostToolUse = pkgs.writeShellApplication {
+    name = "diff-lint-check-posttooluse";
+    text = ''
+      payload=$(cat)
+      report=$(${lib.getExe diffLintCheck} --repo "$(printf '%s' "$payload" | ${pkgs.jq}/bin/jq -r '.cwd // .working_dir // "."' 2>/dev/null || echo .)" 2>/dev/null) || true
+      [ -n "$report" ] || exit 0
+      ${pkgs.jq}/bin/jq -cn --arg context "$report" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $context}}'
+    '';
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+  };
+  diffLintCheckFeedback = pkgs.writeShellApplication {
+    name = "diff-lint-check-feedback";
+    text = ''
+      # jcode post_tool_feedback: stdin is the bare tool input, which
+      # carries no cwd; JCODE_HOOK_CWD (when the harness sets it) is
+      # the working directory, and the current directory is the
+      # fallback the generic runner already defaults to.
+      ${lib.getExe diffLintCheck} --repo "''${JCODE_HOOK_CWD:-.}" "$@" || true
+    '';
+    runtimeInputs = [ pkgs.coreutils ];
+  };
 in
 {
   options.my.home.ai.harness.hooks = {
@@ -278,6 +372,62 @@ in
           registry projects my.home.languages.<lang>.tooling from the
           enabled language modules; a missing tool, timeout or exception
           skips that lane, and the exit code is always 0.
+        '';
+      };
+    };
+
+    diffLintCheck = {
+      package = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = diffLintCheck;
+        defaultText = lib.literalExpression ''pkgs.writeShellApplication { name = "diff-lint-check"; ... }'';
+        description = ''
+          Generic, agent-independent runner for each enabled language's
+          diff-scoped SARIF linter lanes
+          (my.home.languages.<lang>.tooling.diffLint): runs the linters
+          on the files changed against HEAD (staged, unstaged and
+          untracked), lets reviewdog keep only the findings on changed
+          lines, and prints survivors as plain text on
+          stdout (`--format json|sarif` for machine shapes). It knows
+          nothing about agents or hook payloads; the per-agent dialect
+          adapters below (diffLintCheckPostToolUse,
+          diffLintCheckFeedback) and fx's own wrapper carry its report
+          into each hook. Exit 0 = nothing to report (or lane skipped:
+          missing linter, non-repository), 1 = findings reported,
+          2 = usage error. syntaxOnly languages keep their diff lanes.
+        '';
+      };
+    };
+
+    diffLintCheckPostToolUse = {
+      package = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = diffLintCheckPostToolUse;
+        defaultText = lib.literalExpression ''pkgs.writeShellApplication { name = "diff-lint-check-posttooluse"; ... }'';
+        description = ''
+          Claude-dialect PostToolUse adapter over diffLintCheck: reads
+          the payload's cwd, runs the generic runner there, and carries
+          survivors back as additionalContext on stdout. Silent and
+          exit 0 when there is nothing to report, so the hook never
+          blocks the edit flow on a lint lane.
+        '';
+      };
+    };
+
+    diffLintCheckFeedback = {
+      package = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = diffLintCheckFeedback;
+        defaultText = lib.literalExpression ''pkgs.writeShellApplication { name = "diff-lint-check-feedback"; ... }'';
+        description = ''
+          jcode post_tool_feedback adapter over diffLintCheck: plain
+          text on stdout for the session working directory
+          ($JCODE_HOOK_CWD when set, else the current directory).
+          Always exit 0, so a lint finding never breaks the feedback
+          channel.
         '';
       };
     };

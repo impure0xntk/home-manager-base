@@ -175,8 +175,9 @@ let
       pre_tool_transform_timeout_ms = 2000;
       post_tool_feedback = [
         "${lib.getExe harness.hooks.toolingCheck.package}"
+        "${lib.getExe harness.hooks.diffLintCheckFeedback.package}"
       ];
-      post_tool_feedback_timeout_ms = 60000;
+      post_tool_feedback_timeout_ms = 180000;
     };
   };
 

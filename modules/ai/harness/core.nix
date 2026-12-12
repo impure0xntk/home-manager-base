@@ -99,6 +99,11 @@ in
                       command = lib.getExe config.my.home.ai.harness.hooks.toolingCheck.package;
                       timeout = 60;
                     }
+                    {
+                      type = "command";
+                      command = lib.getExe config.my.home.ai.harness.hooks.diffLintCheckPostToolUse.package;
+                      timeout = 180;
+                    }
                   ];
                 }
               ];
