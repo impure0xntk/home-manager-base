@@ -265,6 +265,125 @@ def fake_lane_suite() -> None:
             tmp2.cleanup()
 
 
+ANNOTATION_LINTER = r"""
+import sys
+for path in sys.argv[1:]:
+    if path.endswith('.sql'):
+        for i, line in enumerate(open(path, encoding='utf-8').read().splitlines(), 1):
+            if 'BAD' in line:
+                print(f"::error title=fake,file={path},line={i},col=1::bad sql", file=sys.stderr)
+"""
+
+STDIN_LINTER = r"""
+import sys
+text = sys.stdin.read()
+for i, line in enumerate(text.splitlines(), 1):
+    if 'BAD' in line:
+        print(f"stdin.txt>{i}:1:w:forced:bad stdin line")
+"""
+
+DIFF_LINTER = r"""
+import sys
+for path in sys.argv[1:]:
+    lines = open(path, encoding='utf-8').read().splitlines()
+    stripped = [ln.rstrip() for ln in lines]
+    if lines == stripped:
+        continue
+    print(f"diff --git a/{path} b/{path}")
+    print(f"--- a/{path}")
+    print(f"+++ b/{path}")
+    print(f"@@ -1,{len(lines)} +1,{len(stripped)} @@")
+    for old, new in zip(lines, stripped):
+        if old == new:
+            print(' ' + old)
+        else:
+            print('-' + old)
+            print('+' + new)
+"""
+
+
+def generic_lane_suite() -> None:
+    if not REVIEWDOG:
+        print("skip generic-lane suite (reviewdog not found)")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        tmp2, repo = make_repo(
+            {
+                "a.sql": "select 1;\nselect BAD;\n",
+                "stdin.txt": "ok\nBAD old\n",
+                "f.py": "x=1 \n",
+            }
+        )
+        try:
+            annotation = tmp_path / "ann_lint.py"
+            annotation.write_text(ANNOTATION_LINTER, encoding="utf-8")
+            stdin_linter = tmp_path / "stdin_lint.py"
+            stdin_linter.write_text(STDIN_LINTER, encoding="utf-8")
+            diff_linter = tmp_path / "diff_lint.py"
+            diff_linter.write_text(DIFF_LINTER, encoding="utf-8")
+            registry = tmp_path / "registry.json"
+            write_registry(
+                registry,
+                {
+                    "sql-annot": {
+                        "extensions": [".sql"],
+                        "command": [sys.executable, str(annotation), "{files}"],
+                        "errorformat": [
+                            "::error title=%*[^,],file=%f,line=%l,col=%c::%m",
+                            "::warning title=%*[^,],file=%f,line=%l,col=%c::%m",
+                        ],
+                        "stream": "stderr",
+                        "mode": "added",
+                    },
+                    "stdin-lint": {
+                        "extensions": [".txt"],
+                        "command": [sys.executable, str(stdin_linter)],
+                        "errorformat": "%f>%l:%c:%t:%*[^:]:%m",
+                        "fileStdin": True,
+                        "mode": "added",
+                    },
+                    "py-diff": {
+                        "extensions": [".py"],
+                        "command": [sys.executable, str(diff_linter), "{files}"],
+                        "format": "diff",
+                        "mode": "added",
+                    },
+                },
+            )
+            proc = run_runner(registry, repo)
+            out = proc.stdout.decode("utf-8", "replace")
+            check(
+                "clean-generic-silent",
+                proc.returncode == 0 and out.strip() == "",
+                out + proc.stderr.decode(),
+            )
+            (repo / "a.sql").write_text(
+                "select 1;\nselect BAD;\nselect BAD;\n", encoding="utf-8"
+            )
+            (repo / "stdin.txt").write_text("ok\nBAD old\nBAD new\n", encoding="utf-8")
+            (repo / "f.py").write_text("x=1 \ny=2 \n", encoding="utf-8")
+            proc = run_runner(registry, repo)
+            out = proc.stdout.decode("utf-8", "replace")
+            check(
+                "stderr-errorformat-added-only",
+                "a.sql:3" in out and "a.sql:2" not in out,
+                out + proc.stderr.decode(),
+            )
+            check(
+                "filestdin-added-only",
+                "stdin.txt:3" in out and "stdin.txt:2" not in out,
+                out + proc.stderr.decode(),
+            )
+            check(
+                "diff-format-added-only",
+                "f.py" in out and proc.returncode == 1,
+                out + proc.stderr.decode(),
+            )
+        finally:
+            tmp2.cleanup()
+
+
 def real_ruff_suite() -> None:
     if not REVIEWDOG:
         print("skip ruff suite (reviewdog not found)")
@@ -418,6 +537,7 @@ def real_shellcheck_suite() -> None:
 
 def main() -> int:
     fake_lane_suite()
+    generic_lane_suite()
     real_ruff_suite()
     real_hadolint_suite()
     real_shellcheck_suite()

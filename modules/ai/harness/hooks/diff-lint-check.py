@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""Run SARIF linters on changed files and report only changed-line findings.
+"""Run structured linters on changed files and report only changed-line findings.
 
 Generic, agent-independent runner for diff-scoped lint lanes. It knows
 nothing about any agent, hook dialect or edit payload: callers pass the
@@ -9,12 +9,13 @@ repository directory explicitly and read plain text back.
 Configuration comes from a registry JSON built by Nix
 (harness/hooks.nix): {"lanes": {"<name>": {"extensions": [...],
 "command": [...], "mode": "added"|"context"|"file", "format": "sarif",
-"env": {...}}}}. A lane's command may use `{files}` (changed files,
-expanded), `{sarifOut}` (a temp file the linter may write SARIF to
-instead of stdout), `{repo}` (the repository root), `{config}` (the
-resolved lint config: first existing `configFile` candidate in the
-repository, else the bundled `config`), and `{file}` (the first
-changed file).
+"errorformat": "...", "env": {...}}}}. A lane's command may use
+`{files}` (changed files, expanded), `{sarifOut}` (a temp file the
+linter may write its diagnostics to instead of stdout; for SARIF
+lanes) or `{out}` (a temp file a formatter lane may write a unified
+diff to), `{repo}` (the repository root), `{config}` (the resolved
+lint config: first existing `configFile` candidate in the repository,
+else the bundled `config`), and `{file}` (the first changed file).
 
 Flow per lane:
 
@@ -25,13 +26,25 @@ Flow per lane:
    "Dockerfile" matches the whole basename, ".java" matches by
    suffix). No matching files, no run.
 2. The configured command runs on those files only (never the whole
-   tree) and is expected to emit SARIF on stdout or to `{sarifOut}`.
-3. The SARIF goes through reviewdog (nixpkgs reviewdog) with
-   `-f=sarif`, the lane's filter mode (`added`, `diff_context` with a
-   `--context` margin, or `file`) and the combined diff file, so only
-   findings on changed lines survive - pre-existing violations on
-   untouched lines of the same file never surface.
+   tree) and is expected to emit diagnostics in the lane's declared
+   reviewdog format on stdout (or to `{sarifOut}` / `{out}`), or to
+   stderr when the lane declares `"stream": "stderr"` (sqruff's
+   github-annotation output).
+3. The diagnostics go through reviewdog (nixpkgs reviewdog) with the
+   lane's format (or errorformat), the lane's filter mode (`added`,
+   `diff_context` with a `--context` margin, or `file`) and the
+   combined diff file, so only findings on changed lines survive -
+   pre-existing violations on untouched lines of the same file never
+   surface. Formatter-style lanes declare format `diff` and emit a
+   unified diff of their own; reviewdog keeps the hunks that touch
+   added lines.
 4. Survivors are printed on stdout, one report per lane.
+
+A lane may also declare `"fileStdin": true` for tools whose stdin
+lane lints a single file at a time (statix `--stdin`): the command
+then runs once per changed file with the file's bytes on stdin
+(`{file}` becomes the current file) and each run's output is a
+separate reviewdog input, filtered against the same combined diff.
 
 Exit code 0 when there is nothing to report (or a lane is skipped: not
 a repository, missing linter, lint crash, timeout, unparseable linter
@@ -96,7 +109,7 @@ def run(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="diff-lint-check",
-        description="Run SARIF linters on changed files, report changed-line findings via reviewdog.",
+        description="Run structured linters on changed files, report changed-line findings via reviewdog.",
     )
     parser.add_argument("registry", help="diff-lint registry JSON (lanes map)")
     parser.add_argument(
@@ -274,6 +287,115 @@ def format_text(lane: str, findings: list[dict]) -> str:
     return f"{lane} (changed lines only):\n" + "\n".join(lines)
 
 
+def reviewdog_argv_for(
+    reviewdog: str,
+    lane_format: str,
+    errorformat: str | list[str] | None,
+    reporter: str,
+    filter_mode: str,
+    diff_file: Path,
+) -> list[str]:
+    argv = [reviewdog]
+    if errorformat:
+        formats = [errorformat] if isinstance(errorformat, str) else list(errorformat)
+        for fmt in formats:
+            argv.append(f"-efm={fmt}")
+    else:
+        argv.append(f"-f={lane_format}")
+    argv += [
+        f"-reporter={reporter}",
+        f"-filter-mode={filter_mode}",
+        f"-diff=cat {diff_file}",
+        "-fail-level=any",
+        "-log-level=error",
+    ]
+    return argv
+
+
+def expand_command(
+    command: list[str],
+    current_file: str,
+    bucket: list[str],
+    out_path: Path,
+    config_path: str,
+    repo_root: str,
+) -> list[str]:
+    built: list[str] = []
+    for token in command:
+        token = str(token)
+        if token == "{files}":
+            built.extend(bucket)
+        else:
+            built.append(
+                token.replace("{sarifOut}", str(out_path))
+                .replace("{out}", str(out_path))
+                .replace("{config}", config_path)
+                .replace("{repo}", repo_root)
+                .replace("{file}", current_file)
+            )
+    return built
+
+
+def collect_findings(
+    raw: bytes | None,
+    reviewdog_argv: list[str],
+    repo_root: str,
+    env,
+    lane_name: str,
+    report_format: str,
+    findings_all: list[dict],
+    collected_findings: list[dict],
+    sarif_runs: list[dict],
+) -> bool:
+    """Feed one diagnostics blob through reviewdog.
+
+    Returns True when it produced findings. In sarif report mode only
+    a parseable SARIF document with results counts; other modes parse
+    rdjsonl back into findings (and lane-tagged copies for JSON).
+    """
+    if not raw:
+        return False
+    filtered = run(
+        reviewdog_argv,
+        timeout=REVIEWDOG_TIMEOUT_SECS,
+        stdin_bytes=raw,
+        cwd=repo_root,
+        env=env,
+    )
+    if filtered is None:
+        return False
+    out_text = filtered.stdout.decode("utf-8", "replace")
+    if report_format == "sarif":
+        try:
+            doc = json.loads(out_text)
+            runs = doc.get("runs") or []
+        except ValueError:
+            return False
+        results = [r for run_ in runs for r in (run_.get("results") or [])]
+        if not results:
+            return False
+        sarif_runs.extend(runs)
+        return True
+    if filtered.returncode not in (0, 1) or not out_text.strip():
+        return False
+    found = parse_rdjsonl(out_text)
+    if not found:
+        return False
+    for finding in found:
+        findings_all.append({"lane": lane_name, **finding})
+    collected_findings.extend(found)
+    return True
+
+
+def read_out_file(out_path: Path) -> bytes | None:
+    if not out_path.is_file():
+        return None
+    try:
+        return out_path.read_bytes()
+    except OSError:
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -348,85 +470,80 @@ def main(argv: list[str] | None = None) -> int:
         collected_findings: list[dict] = []
         report_text: str | None = None
         with tempfile.TemporaryDirectory(prefix="diff-lint-") as tmp:
-            sarif_out = str(Path(tmp) / "lint.sarif")
+            out_path = Path(tmp) / "lint.out"
             diff_file = Path(tmp) / "combined.diff"
             diff_file.write_bytes(diff_bytes)
-            argv_lint: list[str] = []
-            for token in command:
-                token = str(token)
-                if token == "{files}":
-                    argv_lint.extend(files)
-                else:
-                    argv_lint.append(
-                        token.replace("{sarifOut}", sarif_out)
-                        .replace("{config}", config_path)
-                        .replace("{repo}", repo_root)
-                        .replace("{file}", files[0])
-                    )
-            lint = run(argv_lint, timeout=LINT_TIMEOUT_SECS, cwd=repo_root, env=env)
-            sarif_bytes: bytes | None = None
-            out_path = Path(sarif_out)
-            if out_path.is_file():
-                try:
-                    sarif_bytes = out_path.read_bytes()
-                except OSError:
-                    sarif_bytes = None
-            if not sarif_bytes and lint is not None and lint.stdout.strip():
-                sarif_bytes = lint.stdout
-            if not sarif_bytes:
-                continue
-
+            stream = str(lane.get("stream") or "stdout")
+            lane_format = str(lane.get("format") or "sarif")
+            errorformat = lane.get("errorformat")
+            file_stdin = bool(lane.get("fileStdin"))
             filter_mode = FILTER_MODES.get(mode, "added")
             reporter = "rdjsonl" if args.format != "sarif" else "sarif"
-            rd_argv = [
-                reviewdog,
-                f"-f={lane.get('format') or 'sarif'}",
-                f"-reporter={reporter}",
-                f"-filter-mode={filter_mode}",
-                f"-diff=cat {diff_file}",
-                "-fail-level=any",
-                "-log-level=error",
-            ]
-            if args.context is not None and filter_mode == "diff_context":
-                # reviewdog widens diff_context by the unified-diff
-                # context already present in the diff text; regenerate
-                # with a larger margin is out of scope here, so the
-                # flag is accepted for CLI parity and the diff's own
-                # context (3) applies.
-                pass
-            filtered = run(
-                rd_argv,
-                timeout=REVIEWDOG_TIMEOUT_SECS,
-                stdin_bytes=sarif_bytes,
-                cwd=repo_root,
-                env=env,
+
+            reviewdog_argv = reviewdog_argv_for(
+                reviewdog, lane_format, errorformat, reporter, filter_mode, diff_file
             )
-            if filtered is None:
-                continue
-            out_text = filtered.stdout.decode("utf-8", "replace")
-            if args.format == "sarif":
-                # reviewdog exits 1 with findings under -fail-level=any
-                # and also on parse errors; only a parseable SARIF
-                # document with results counts as findings.
-                try:
-                    doc = json.loads(out_text)
-                    runs = doc.get("runs") or []
-                except ValueError:
-                    continue
-                results = [r for run_ in runs for r in (run_.get("results") or [])]
-                if not results:
-                    continue
-                sarif_runs.extend(runs)
-                continue
-            if filtered.returncode not in (0, 1) or not out_text.strip():
-                continue
-            collected_findings = parse_rdjsonl(out_text)
-            if not collected_findings:
-                continue
-            for finding in collected_findings:
-                finding = {"lane": name, **finding}
-                findings_all.append(finding)
-            report_text = format_text(name, collected_findings)
+
+            if file_stdin:
+                # One linter run per file, file bytes on stdin. Each
+                # run's diagnostics are filtered independently so a
+                # tool that only accepts a single stdin file (statix)
+                # still scopes findings to the file it linted.
+                for rel in files:
+                    try:
+                        payload = (Path(repo_root) / rel).read_bytes()
+                    except OSError:
+                        continue
+                    lint = run(
+                        expand_command(
+                            command, rel, [rel], out_path, config_path, repo_root
+                        ),
+                        timeout=LINT_TIMEOUT_SECS,
+                        stdin_bytes=payload,
+                        cwd=repo_root,
+                        env=env,
+                    )
+                    raw = read_out_file(out_path)
+                    out_path.unlink(missing_ok=True)
+                    if not raw and lint is not None:
+                        raw = lint.stderr if stream == "stderr" else lint.stdout
+                    collect_findings(
+                        raw,
+                        reviewdog_argv,
+                        repo_root,
+                        env,
+                        name,
+                        args.format,
+                        findings_all,
+                        collected_findings,
+                        sarif_runs,
+                    )
+            else:
+                lint = run(
+                    expand_command(
+                        command, files[0], files, out_path, config_path, repo_root
+                    ),
+                    timeout=LINT_TIMEOUT_SECS,
+                    cwd=repo_root,
+                    env=env,
+                )
+                raw_bytes = read_out_file(out_path)
+                if not raw_bytes and lint is not None:
+                    raw_bytes = lint.stderr if stream == "stderr" else lint.stdout
+                if raw_bytes:
+                    collect_findings(
+                        raw_bytes,
+                        reviewdog_argv,
+                        repo_root,
+                        env,
+                        name,
+                        args.format,
+                        findings_all,
+                        collected_findings,
+                        sarif_runs,
+                    )
+            if collected_findings:
+                report_text = format_text(name, collected_findings)
 
         if report_text:
             reports.append(report_text[:MAX_REPORT])

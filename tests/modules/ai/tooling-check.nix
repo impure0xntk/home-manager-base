@@ -333,8 +333,8 @@ in
           hasLanguage "nix"
           && (lang "nix" ? syntax)
           && lib.any (c: lib.hasSuffix "nix-instantiate" c) (lang "nix").syntax.command
-          && ((lang "nix").formatter.scope or null) == "checkOnly";
-        message = "nix tooling must declare a nix-instantiate parse-only syntax lane (the `nix` multicall has no `instantiate` subcommand) and a check-only formatter.";
+          && !(lang "nix" ? formatter);
+        message = "nix tooling must declare a nix-instantiate parse-only syntax lane (the `nix` multicall has no `instantiate` subcommand); formatting has no diff lane (nixfmt --check emits no diff), so there is no whole-file formatter.";
       }
       {
         assertion = hasLanguage "python" && (lang "python" ? syntax);
@@ -347,13 +347,18 @@ in
       {
         assertion =
           hasLanguage "markdown"
-          && (lang "markdown").diagnostics != [ ]
-          && ((lang "markdown").formatter.scope or null) == "checkOnly";
-        message = "markdown tooling must declare rumdl diagnostics and a check-only rumdl fmt formatter.";
+          && (lang "markdown").diagnostics or [ ] == [ ]
+          && !(lang "markdown" ? formatter)
+          && (diffLintLanes.markdown-0 or { }).mode == "added";
+        message = "markdown tooling must be diff-scoped only (rumdl SARIF lane, no whole-file diagnostics or formatter).";
       }
       {
-        assertion = hasLanguage "sql" && (lang "sql").diagnostics != [ ] && !(lang "sql" ? formatter);
-        message = "sql tooling must be diagnostics-only (sqruff lint, never fix).";
+        assertion =
+          hasLanguage "sql"
+          && (lang "sql").diagnostics or [ ] == [ ]
+          && !(lang "sql" ? formatter)
+          && (diffLintLanes.sql-0 or { }).stream == "stderr";
+        message = "sql tooling must be a diff-scoped sqruff lane reading stderr (github-annotation), never an auto-fix.";
       }
       {
         assertion =
@@ -372,17 +377,14 @@ in
         assertion =
           hasLanguage "yaml"
           && (lang "yaml" ? syntax)
-          && (lang "yaml").diagnostics != [ ]
-          && !(lang "yaml" ? formatter);
-        message = "yaml tooling must declare a yq syntax lane and yamllint diagnostics.";
+          && (lang "yaml").diagnostics or [ ] == [ ]
+          && !(lang "yaml" ? formatter)
+          && (diffLintLanes.yaml-0 or { }).format == "yamllint";
+        message = "yaml tooling must declare a yq syntax lane and a diff-scoped yamllint lane.";
       }
       {
-        assertion =
-          hasLanguage "xml"
-          && (lang "xml" ? syntax)
-          && (lang "xml").formatter.scope == "checkOnly"
-          && (lang "xml").formatter.stdoutCompare;
-        message = "xml tooling must declare an xmllint syntax lane and a stdout-compared check-only formatter (xmllint --format exits 0, so its output must be compared with the file).";
+        assertion = hasLanguage "xml" && (lang "xml" ? syntax) && !(lang "xml" ? formatter);
+        message = "xml tooling must declare an xmllint syntax lane; xmllint has no diff mode, so there is no formatter lane.";
       }
       {
         # python is syntaxOnly in this test, so it carries no tree-sitter lane.
@@ -439,8 +441,9 @@ in
         message = "markdown has no syntax lane of its own, so tree-sitter must be its blocking syntax gate.";
       }
       {
-        assertion = hasLanguage "java" && ((lang "java").formatter.scope or null) == "range";
-        message = "java, when enabled, must declare a range formatter.";
+        assertion =
+          hasLanguage "java" && !(lang "java" ? formatter) && ((lang "java").diagnostics or [ ]) == [ ];
+        message = "java, when enabled, must carry no whole-file formatter or diagnostics (diff-scoped lanes only; nothing auto-rewrites).";
       }
       {
         assertion = lib.all hasFilePlaceholder [
@@ -507,8 +510,23 @@ in
         # python is syntaxOnly in this test: its tooling-check lanes
         # drop, but a diffLint lane (none declared here) would survive;
         # java's lane surviving proves the projection is independent.
-        assertion = javaDiffLanesPresent && (lang "java").formatter.scope == "range";
+        assertion = javaDiffLanesPresent && !(lang "java" ? formatter);
         message = "syntaxOnly must not drop java diff-lint lanes (projection independent of the tooling-check registry).";
+      }
+      {
+        assertion =
+          (diffLintLanes.python-0 or { }).mode == "added"
+          && lib.any (c: c == "--output-format=sarif") ((diffLintLanes.python-0 or { }).command or [ ])
+          && (diffLintLanes.python-1 or { }).format == "diff";
+        message = "python must declare diff-scoped ruff SARIF and ruff format diff lanes even under syntaxOnly.";
+      }
+      {
+        assertion =
+          (diffLintLanes.shell-0 or { }).format == "checkstyle"
+          && (diffLintLanes.shell-1 or { }).format == "diff"
+          && (diffLintLanes.nix-0 or { }).errorformat == "%f>%l:%c:%t:%*[^:]:%m"
+          && lib.any (c: c == "{files}") ((diffLintLanes.nix-0 or { }).command or [ ]);
+        message = "shell must declare checkstyle and shfmt diff lanes; nix must declare a statix errfmt lane over {files}.";
       }
     ];
   };

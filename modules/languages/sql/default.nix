@@ -38,8 +38,24 @@ in
   config = lib.mkIf cfg.enable {
     my.home.languages.sql.tooling = {
       extensions = [ ".sql" ];
-      diagnostics = [
-        { command = [ "${lib.getExe pkgs.unstable.sqruff}" "lint" "{file}" ]; }
+      # Diff-scoped only: sqruff github-annotation lines (stderr)
+      # parsed via reviewdog errorformat; report-only, never fix.
+      diffLint = [
+        {
+          extensions = [ ".sql" ];
+          command = [
+            "${lib.getExe pkgs.unstable.sqruff}"
+            "lint"
+            "--format=github-annotation-native"
+            "{files}"
+          ];
+          errorformat = [
+            "::error title=%*[^,],file=%f,line=%l,col=%c::%m"
+            "::warning title=%*[^,],file=%f,line=%l,col=%c::%m"
+          ];
+          stream = "stderr";
+          mode = "added";
+        }
       ];
     };
 
@@ -66,7 +82,8 @@ in
         "github.copilot.enable" = {
           "sql" = false; # Disable because may include sensitive info.
         };
-      } // lib.my.flatten "_flattenIgnore" {
+      }
+      // lib.my.flatten "_flattenIgnore" {
         sqruff.executablePath = lib.getExe pkgs.unstable.sqruff;
       };
     };

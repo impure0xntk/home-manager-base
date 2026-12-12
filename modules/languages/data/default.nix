@@ -50,36 +50,76 @@ in
     my.home.languages = {
       json.tooling = lib.mkIf cfg.json.enable {
         extensions = [ ".json" ];
-        syntax.command = [ "${lib.getExe pkgs.jq}" "-e" "." "{file}" ];
+        syntax.command = [
+          "${lib.getExe pkgs.jq}"
+          "-e"
+          "."
+          "{file}"
+        ];
       };
       toml.tooling = lib.mkIf cfg.toml.enable {
         extensions = [ ".toml" ];
-        syntax.command = [ "${lib.getExe pkgs.taplo}" "lint" "{file}" ];
+        syntax.command = [
+          "${lib.getExe pkgs.taplo}"
+          "lint"
+          "{file}"
+        ];
+        # taplo --diff emits ANSI colours and a//abs-path headers with
+        # 0-based hunks that reviewdog's diff parser mis-maps, so the
+        # format lane stays whole-file check-only for now; the syntax
+        # lint above is the blocking gate.
         formatter = {
-          command = [ "${lib.getExe pkgs.taplo}" "format" "--check" "--diff" "{file}" ];
+          command = [
+            "${lib.getExe pkgs.taplo}"
+            "format"
+            "--check"
+            "--diff"
+            "{file}"
+          ];
           scope = "checkOnly";
           rewrite = "checkOnly";
         };
       };
       yaml.tooling = lib.mkIf cfg.yaml.enable {
-        extensions = [ ".yaml" ".yml" ];
-        syntax.command = [ "${lib.getExe pkgs.yq-go}" "eval" "." "{file}" ];
-        diagnostics = [
-          { command = [ "${lib.getExe pkgs.yamllint}" "{file}" ]; }
+        extensions = [
+          ".yaml"
+          ".yml"
+        ];
+        syntax.command = [
+          "${lib.getExe pkgs.yq-go}"
+          "eval"
+          "."
+          "{file}"
+        ];
+        # Diff-scoped only: yamllint parsable output via reviewdog's
+        # named yamllint format; findings on added lines only.
+        diffLint = [
+          {
+            extensions = [
+              ".yaml"
+              ".yml"
+            ];
+            command = [
+              "${lib.getExe pkgs.yamllint}"
+              "-f"
+              "parsable"
+              "{files}"
+            ];
+            format = "yamllint";
+            mode = "added";
+          }
         ];
       };
       xml.tooling = lib.mkIf cfg.xml.enable {
         extensions = [ ".xml" ];
-        syntax.command = [ "${lib.getExe' pkgs.libxml2 "xmllint"}" "--noout" "{file}" ];
-        formatter = {
-          # xmllint --format exits 0 on unformatted input and prints the
-          # reformatted document, so the check-only lane must compare
-          # stdout against the file (stdoutCompare) to report anything.
-          command = [ "${lib.getExe' pkgs.libxml2 "xmllint"}" "--format" "--output" "-" "{file}" ];
-          scope = "checkOnly";
-          rewrite = "checkOnly";
-          stdoutCompare = true;
-        };
+        syntax.command = [
+          "${lib.getExe' pkgs.libxml2 "xmllint"}"
+          "--noout"
+          "{file}"
+        ];
+        # xmllint reformats to stdout with no diff mode; a diff lane
+        # would need the runner to diff formatted output itself, so
+        # XML keeps its parse gate only (see hooks.nix TODO lanes).
       };
     };
   };

@@ -144,16 +144,37 @@ lib.types.submodule {
                 `{files}` expands to the changed files (staged,
                 unstaged and untracked), `{repo}` to the repository
                 root, `{config}` to the resolved lint config (see
-                `config` / `configFile`), and `{sarifOut}` to a temp
-                file the linter may write SARIF to instead of stdout.
-                Findings are filtered to changed lines by reviewdog
-                and reported without ever blocking the edit flow.
+                `config` / `configFile`), `{sarifOut}` / `{out}` to a
+                temp file the linter may write its diagnostics
+                (SARIF, or a formatter diff) to instead of stdout,
+                and `{file}` to the first (or, with `fileStdin`, the
+                current) changed file. Findings are filtered to
+                changed lines by reviewdog and reported without ever
+                blocking the edit flow.
               '';
             };
             format = lib.mkOption {
               type = lib.types.str;
               default = "sarif";
-              description = "reviewdog input format for this lane's linter output (`-f`), e.g. sarif, checkstyle, or an errorformat name from `reviewdog -list` / `-efm`.";
+              description = "reviewdog input format for this lane's linter output (`-f`), e.g. sarif, checkstyle, diff (formatter lanes), or a named format from `reviewdog -list`. Ignored when `errorformat` is set.";
+            };
+            errorformat = lib.mkOption {
+              type = lib.types.nullOr (lib.types.either lib.types.str (lib.types.listOf lib.types.str));
+              default = null;
+              description = "reviewdog errorformat(s) (`-efm`, repeatable) used instead of `format`, for linters with no named reviewdog format (e.g. sqruff's github-annotation lines, statix errfmt lines). A list is passed as one `-efm` per entry; errorformat literals are required (no `%*[^,]` wildcards, reviewdog's errorformat parser does not support them).";
+            };
+            stream = lib.mkOption {
+              type = lib.types.enum [
+                "stdout"
+                "stderr"
+              ];
+              default = "stdout";
+              description = "Which stream carries the linter's diagnostics when it does not write `{out}` / `{sarifOut}`. stderr lanes exist for tools that print annotations to stderr (sqruff github-annotation-native).";
+            };
+            fileStdin = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = "Run the command once per changed file with the file's bytes on stdin (`{file}` is the current file), filtering each run separately. For stdin-only linters (statix --stdin).";
             };
             mode = lib.mkOption {
               type = lib.types.enum [

@@ -1,13 +1,20 @@
 # Set java jdk as the follows:
 # * config.programs.java.package: default jdk for development and JAVA_HOME
 # * pkgs.jdk: latest jdk for java tools
-{ pkgs, lib, config, ... }:
+{
+  pkgs,
+  lib,
+  config,
+  ...
+}:
 let
   cfg = config.my.home.languages.java;
   cfgNetworks = config.my.home.networks;
 
-  maven = pkgs.my.maven-customized.override { # customized for compiler and opts.
-    compileJdk = config.programs.java.package; };
+  maven = pkgs.my.maven-customized.override {
+    # customized for compiler and opts.
+    compileJdk = config.programs.java.package;
+  };
   mvnd = pkgs.my.mvnd;
   pmd = pkgs.my.pmd;
 
@@ -29,7 +36,8 @@ let
       java = {
         configuration = {
           updateBuildConfiguration = "interactive";
-          runtimes = [ # name allows "JavaSE-NN" only.
+          runtimes = [
+            # name allows "JavaSE-NN" only.
             {
               "name" = "JavaSE-${lib.versions.major config.programs.java.package.version}";
               "path" = config.programs.java.package;
@@ -62,10 +70,16 @@ let
         telemetry = false;
         format.onType.enabled = false;
         inlayHints.parameterNames.enabled = "all";
-        diagnostic.nullAnalysis ={
+        diagnostic.nullAnalysis = {
           mode = "automatic";
-          nonnull = [ "jakarta.annotation.Nonnull" "org.jspecify.annotations.NonNull" ];
-          nullable = [ "jakarta.annotation.Nullable" "org.jspecify.annotations.Nullable" ];
+          nonnull = [
+            "jakarta.annotation.Nonnull"
+            "org.jspecify.annotations.NonNull"
+          ];
+          nullable = [
+            "jakarta.annotation.Nullable"
+            "org.jspecify.annotations.Nullable"
+          ];
           nonnullbydefault = [ "org.jspecify.annotations.NullMarked" ];
         };
       };
@@ -88,7 +102,8 @@ let
 
   # Vmargs for VS code tools.
   # It includes tuned java args, and proxy if needed.
-  toolsVscodeVmargs = (lib.concatStringsSep " " tunedJavaArgs)
+  toolsVscodeVmargs =
+    (lib.concatStringsSep " " tunedJavaArgs)
     + (lib.optionalString cfgNetworks.proxy.enable (" " + cfgNetworks.proxy.snippet.javaOpts)); # consider proxy
 
   scripts = import ./script.nix { inherit pkgs lib config; };
@@ -118,7 +133,8 @@ let
     url = "https://github.com/zed-industries/java-debug/releases/download/0.53.2/com.microsoft.java.debug.plugin-0.53.2.jar";
     hash = "sha256-UnUZWQUBXOeG/GMYyNA5/vQ6H62h0DrN7CTGmjubqDw=";
   };
-in {
+in
+{
   options.my.home.languages.java.enable = lib.mkEnableOption "Java development environment";
 
   config = lib.mkIf cfg.enable {
@@ -126,30 +142,16 @@ in {
       extensions = [ ".java" ];
       # No compiler syntax lane: javac needs a build. The default
       # tree-sitter lane becomes the blocking syntax gate (see
-      # hooks.nix), so a single file collapsing is still caught;
-      # PMD diagnostics plus the range formatter below cover the rest
-      # of the post-edit lane. A compile gate would be a separate
-      # Stop-gate concern.
-      diagnostics = [
-        {
-          command = [ "${lib.getExe pmd}" "check" "{file}" "-R" "category/java/bestpractices.xml" "-f" "text" ];
-          severity = "error";
-        }
-      ];
-      formatter = {
-        command = [ "${lib.getExe config.programs.java.package}" "-jar" "${open-java-format}" "--lines" "{start}:{end}" "-" ];
-        scope = "range";
-        rewrite = "rewrite";
-      };
-      # Diff-scoped lanes below: the linters run on the repository's
-      # changed Java files only and reviewdog keeps findings on
-      # changed lines, so pre-existing style debt in a large codebase
-      # never surfaces. Independent of syntaxOnly (which drops the
-      # whole-file PMD/formatter lanes above): a syntaxOnly project
-      # still gets these gates. The project's own checkstyle.xml wins
-      # over the bundled fallback, and no build system is involved
-      # (mixed Maven/Gradle repos run the same command), which keeps
-      # the lanes build-free. Both are report-only; nothing rewrites.
+      # hooks.nix), so a single file collapsing is still caught.
+      # Style checks are diff-scoped only (below): the linters run on
+      # the repository's changed Java files and reviewdog keeps
+      # findings on changed lines, so pre-existing style debt in a
+      # large codebase never surfaces. Independent of syntaxOnly
+      # (which drops whole-file lanes): a syntaxOnly project still
+      # gets these gates. The project's own checkstyle.xml wins over
+      # the bundled fallback, and no build system is involved (mixed
+      # Maven/Gradle repos run the same command), which keeps the
+      # lanes build-free. Both are report-only; nothing rewrites.
       diffLint = [
         {
           extensions = [ ".java" ];
@@ -191,12 +193,15 @@ in {
       ];
     };
 
-    home.packages = (
-        [ maven mvnd pmd ] # Development
-        # ++ [netbeans] # Swing GUI development
-        # ++ [jvm-tools azul-mission-control] # Analysis
-      )
-      ++ scripts;
+    home.packages = ([
+      maven
+      mvnd
+      pmd
+    ] # Development
+    # ++ [netbeans] # Swing GUI development
+    # ++ [jvm-tools azul-mission-control] # Analysis
+    )
+    ++ scripts;
 
     home.sessionVariables = {
       MAVEN_PATH = lib.getExe pkgs.maven;
@@ -270,7 +275,8 @@ in {
           "[java]" = {
             "editor.defaultFormatter" = "redhat.java";
           };
-        } // lib.my.flatten "_flattenIgnore" {
+        }
+        // lib.my.flatten "_flattenIgnore" {
           # "Runtime at '{jdk path}' is incompatible with the 'JavaSE-NN' environment." workaround.
           java = with jdtlsSettings.initializationOptions.settings.java; {
             jdt.ls = jdt.ls // {
@@ -296,7 +302,7 @@ in {
             # "java.completion.engine" = "dom";
             sharedIndexes = {
               enabled = "on";
-              location= jdtlsSettings.sharedIndexLocation;
+              location = jdtlsSettings.sharedIndexLocation;
             };
           };
 
@@ -384,29 +390,30 @@ in {
       ];
     };
     my.home.ai.harness.sandbox.profiles =
-    let
-      excludes = [
-        "target"
-        ".mvn"
-        ".gradle"
-        "~/.m2"
-      ];
-      includes = [];
-      filesystem = {
-        allowRead = excludes;
-        allowWrite = excludes;
-        allowExecute = excludes;
-        denyRead = includes;
-        denyWrite = includes;
-        denyExecute = includes;
+      let
+        excludes = [
+          "target"
+          ".mvn"
+          ".gradle"
+          "~/.m2"
+        ];
+        includes = [ ];
+        filesystem = {
+          allowRead = excludes;
+          allowWrite = excludes;
+          allowExecute = excludes;
+          denyRead = includes;
+          denyWrite = includes;
+          denyExecute = includes;
+        };
+      in
+      {
+        fence.settings = {
+          inherit filesystem;
+        };
+        yolo.settings = {
+          inherit filesystem;
+        };
       };
-    in {
-      fence.settings = {
-        inherit filesystem;
-      };
-      yolo.settings = {
-        inherit filesystem;
-      };
-    };
   };
 }

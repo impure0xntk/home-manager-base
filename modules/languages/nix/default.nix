@@ -45,15 +45,30 @@ in
       # `nix-instantiate` is the standalone parse-only binary; the `nix'
       # multicall has no `instantiate` subcommand and exits 1 on every
       # file, which made this lane block all nix edits unconditionally.
-      syntax.command = [ "${lib.getExe' pkgs.nix "nix-instantiate"}" "--parse" "{file}" ];
-      diagnostics = [
-        { command = [ "${lib.getExe statix}" "check" "{file}" ]; }
+      syntax.command = [
+        "${lib.getExe' pkgs.nix "nix-instantiate"}"
+        "--parse"
+        "{file}"
       ];
-      formatter = {
-        command = [ "${lib.getExe pkgs.nixfmt}" "--check" "{file}" ];
-        scope = "checkOnly";
-        rewrite = "checkOnly";
-      };
+      # Diff-scoped only: statix errfmt (errorformat) over changed
+      # files. File arguments (not --stdin) so errfmt carries the real
+      # path reviewdog can match against the diff; --stdin reports
+      # `<stdin>` and never matches. nixfmt has no diff-producing mode
+      # (--check prints only "file: not formatted"), so formatting
+      # stays with the repo-wide fmt task instead of a per-edit lane.
+      diffLint = [
+        {
+          extensions = [ ".nix" ];
+          command = [
+            "${lib.getExe statix}"
+            "check"
+            "--format=errfmt"
+            "{files}"
+          ];
+          errorformat = "%f>%l:%c:%t:%*[^:]:%m";
+          mode = "added";
+        }
+      ];
     };
 
     my.home.editors = {
@@ -142,17 +157,18 @@ in
     };
 
     my.home.ai.harness.sandbox.profiles =
-    let
-      allowedDomains = [
-        "hydra.nixos.org" # For cache search
-        "tracker.security.nixos.org" # For security triage
-      ];
-      settings = {
-        network.allowedDomains = allowedDomains;
+      let
+        allowedDomains = [
+          "hydra.nixos.org" # For cache search
+          "tracker.security.nixos.org" # For security triage
+        ];
+        settings = {
+          network.allowedDomains = allowedDomains;
+        };
+      in
+      {
+        fence.settings = settings;
+        yolo.settings = settings;
       };
-    in {
-      fence.settings = settings;
-      yolo.settings = settings;
-    };
   };
 }

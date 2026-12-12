@@ -19,23 +19,60 @@ in
     lib.mkEnableOption "Whether to enable shell language support.";
   config = lib.mkIf cfg.enable {
     my.home.languages.shell.tooling = {
-      extensions = [ ".sh" ".bash" ".inc" ];
-      treeSitter = "bash";
-      syntax.command = [ "${lib.getExe pkgs.bash}" "-n" "{file}" ];
-      diagnostics = [
-        { command = [ "${lib.getExe pkgs.unstable.shellcheck}" "{file}" ]; }
+      extensions = [
+        ".sh"
+        ".bash"
+        ".inc"
       ];
-      formatter = {
-        command = [ "${lib.getExe pkgs.unstable.shfmt}" "-d" "{file}" ];
-        scope = "checkOnly";
-        rewrite = "checkOnly";
-      };
+      treeSitter = "bash";
+      syntax.command = [
+        "${lib.getExe pkgs.bash}"
+        "-n"
+        "{file}"
+      ];
+      # Diff-scoped only: shellcheck (checkstyle XML) and shfmt (diff)
+      # run on changed files; reviewdog keeps findings on added lines,
+      # so existing files with legacy style stay silent.
+      diffLint = [
+        {
+          extensions = [
+            ".sh"
+            ".bash"
+            ".inc"
+          ];
+          command = [
+            "${lib.getExe pkgs.unstable.shellcheck}"
+            "--severity=style"
+            "--format=checkstyle"
+            "{files}"
+          ];
+          format = "checkstyle";
+          mode = "added";
+        }
+        {
+          extensions = [
+            ".sh"
+            ".bash"
+            ".inc"
+          ];
+          command = [
+            "${lib.getExe pkgs.unstable.shfmt}"
+            "-d"
+            "{files}"
+          ];
+          format = "diff";
+          mode = "added";
+        }
+      ];
     };
 
     my.home.editors = {
       lspConfig = {
         bashls = {
-          cmd = [ "${lib.getExe pkgs.unstable.bash-language-server}" "start" ];
+          cmd = [
+            "${lib.getExe pkgs.unstable.bash-language-server}"
+            "start"
+          ];
           settings.bashIde = bashIdeConfig;
         };
       };
@@ -59,7 +96,8 @@ in
           "editor.defaultFormatter" = "mads-hartmann.bash-ide-vscode";
           "editor.formatOnSave" = false; # if true, sometimes hangs
         };
-      } // lib.my.flatten "_flattenIgnore" rec {
+      }
+      // lib.my.flatten "_flattenIgnore" rec {
         bashIde = bashIdeConfig;
         shellcheck = {
           enable = false;
