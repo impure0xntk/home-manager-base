@@ -370,8 +370,16 @@ in
       }
       {
         assertion =
-          hasLanguage "toml" && (lang "toml" ? syntax) && (lang "toml").formatter.scope == "checkOnly";
-        message = "toml tooling must declare a taplo syntax lane and a check-only formatter.";
+          hasLanguage "toml"
+          && (lang "toml" ? syntax)
+          && ((lang "toml").diagnostics or [ ]) == [ ]
+          && !(lang "toml" ? formatter)
+          && (diffLintLanes.toml-0 or { }).format == "diff"
+          && (diffLintLanes.toml-0 or { }).mode == "added"
+          && lib.hasInfix "taplo-diff" (
+            lib.concatStringsSep " " (diffLintLanes.toml-0 or { }).command or [ ]
+          );
+        message = "toml tooling must declare a taplo syntax lane and a diff-scoped taplo format lane (no whole-file formatter or diagnostics).";
       }
       {
         assertion =

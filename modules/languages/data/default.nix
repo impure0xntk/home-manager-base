@@ -31,6 +31,15 @@ let
       default = cfg.enable && cfg.${name}.enable;
       description = "Whether ${name} post-edit tooling is enabled (mirrors data.${name}.enable).";
     };
+  # taplo --diff prints ANSI colours, a//<abs path> headers and
+  # 0-based hunks that reviewdog mis-maps; the wrapper rewrites them
+  # into ordinary repo-relative unified diffs for the diff lane.
+  taploDiff = pkgs.writeTextFile {
+    name = "taplo-diff.py";
+    executable = true;
+    destination = "/bin/taplo-diff";
+    text = builtins.readFile ./taplo-diff.py;
+  };
 in
 {
   options.my.home.languages = {
@@ -64,21 +73,25 @@ in
           "lint"
           "{file}"
         ];
-        # taplo --diff emits ANSI colours and a//abs-path headers with
-        # 0-based hunks that reviewdog's diff parser mis-maps, so the
-        # format lane stays whole-file check-only for now; the syntax
-        # lint above is the blocking gate.
-        formatter = {
-          command = [
-            "${lib.getExe pkgs.taplo}"
-            "format"
-            "--check"
-            "--diff"
-            "{file}"
-          ];
-          scope = "checkOnly";
-          rewrite = "checkOnly";
-        };
+        # Diff-scoped format checks only: taplo --diff through the
+        # wrapper above, findings on added lines only. The lint
+        # syntax lane above stays the blocking gate.
+        diffLint = [
+          {
+            extensions = [ ".toml" ];
+            command = [
+              "${lib.getExe pkgs.python3}"
+              "${taploDiff}/bin/taplo-diff"
+              "--taplo"
+              "${lib.getExe pkgs.taplo}"
+              "--repo"
+              "{repo}"
+              "{files}"
+            ];
+            format = "diff";
+            mode = "added";
+          }
+        ];
       };
       yaml.tooling = lib.mkIf cfg.yaml.enable {
         extensions = [
