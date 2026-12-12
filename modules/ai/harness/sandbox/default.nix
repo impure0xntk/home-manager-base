@@ -106,6 +106,32 @@ let
         };
       };
 
+  # The prompt an agent reads when fence refuses a command: stop that
+  # operation instead of retrying a second, changed spelling of it. The
+  # fence-audit hook already names fence's own reason on a deny, and the
+  # sandbox runtime answers the same deny list, so both surfaces are the
+  # one policy this fragment has to describe. It is injected through
+  # `agentsMdExtraText.fence` below, gated on `sandbox.enable`, so disabling
+  # the sandbox removes the fragment with it instead of leaving rules for a
+  # policy nothing enforces.
+  fencePrompt = ''
+    ### Fence sandbox
+    - When a command is denied by the fence sandbox or its PreToolUse
+      audit hook (a `permissionDecision: deny` / `block` answer, or a fence
+      error such as a proxy 403, a read-only filesystem error or a
+      command-policy denial), stop that operation at once: report the
+      fence reason to the user verbatim and end the turn without retrying.
+    - Never work around a fence denial. Do not rephrase the same command,
+      wrap it (`sh -c`, `eval`, `rtk proxy`, `env`, a subshell, a script
+      file), run it outside the sandbox, or split it into pieces whose
+      combined effect is the denied operation. A denial applies to the
+      intent, not to the exact spelling that was refused.
+    - Only resume the denied operation when the user explicitly says so in
+      a later message, or after the sandbox profile itself has been
+      changed by the user. An unrelated failing command is not permission
+      to try the denied one another way.
+  '';
+
   # fence does NOT support multi extends, so concat via nix
   templates =
     let
@@ -389,6 +415,13 @@ in
       };
     };
   config = lib.mkIf (cfg.harness.enable && cfg.harness.sandbox.enable) {
+    # Appended to the default agentsMd (built by prompts/default.nix and
+    # installed by every agent module) so an agent that meets a fence deny
+    # stops instead of hunting for a spelling the audit hook lets through.
+    # `mkDefault`, so a machine config can drop the fragment with
+    # `agentsMdExtraText.fence = "";` without touching this module.
+    my.home.ai.harness.agentsMdExtraText.fence = lib.mkDefault fencePrompt;
+
     home.packages = with pkgs; [
       # fence
       fence-worktree

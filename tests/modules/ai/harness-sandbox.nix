@@ -30,6 +30,13 @@
 # excluded: it is the default Fence config, not a worktree variant) and that
 # each value names the profile's own rendered file under `xdg.configHome` rather
 # than some other path.
+#
+# The AGENTS.md fragment is asserted the same way. The `fence-audit` PreToolUse
+# hook and the sandbox runtime both answer the deny list, but neither of them
+# stops the agent from rephrasing the refused command until it passes, so the
+# prompt carries the stop rule; the generated `agentsMd` text is the only place
+# that is observable, so the assertion pins its presence (and that disabling
+# `agentsMdExtraText.fence` removes it) rather than the Nix attribute.
 {
   config,
   lib,
@@ -141,6 +148,8 @@ let
   fenceAliases = lib.filterAttrs (
     name: _: lib.hasPrefix "fence-worktree-" name
   ) config.programs.bash.shellAliases;
+
+  agentsMdText = read config.my.home.ai.harness.agentsMd.source;
 in
 {
   config = {
@@ -279,6 +288,16 @@ in
           lib.attrByPath [ "fence-worktree-default" ] null config.programs.fish.shellAbbrs
           == expectedAliases."fence-worktree-default";
         message = "the fence-<profile> alias must reach fish as well as bash, otherwise the primary shell on this system cannot start a sandbox profile.";
+      }
+      {
+        assertion = lib.hasInfix "### Fence sandbox" agentsMdText;
+        message = "with the sandbox enabled the default agentsMd must carry the Fence sandbox fragment, otherwise the agent meets a fence deny with no instruction to stop and retries the refused operation under another spelling.";
+      }
+      {
+        assertion =
+          lib.hasInfix "stop that operation at once" agentsMdText
+          && lib.hasInfix "Never work around a fence denial" agentsMdText;
+        message = "the Fence sandbox fragment must both stop the denied operation and forbid working around it; a stop rule without the workaround ban still lets the agent rephrase its way past the deny list.";
       }
     ];
   };
