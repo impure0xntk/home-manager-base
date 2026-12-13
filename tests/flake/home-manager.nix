@@ -41,6 +41,7 @@
     (import ./../modules/ai/jetbrains-central.nix)
     (import ./../modules/ai/junie.nix)
     (import ./../modules/ai/fx.nix)
+    (import ./../modules/ai/hermes-agent.nix)
     (import ./../modules/ai/tooling-check.nix)
     (import ./../modules/ai/copilot-cli.nix)
     # zerostack tests are excluded from flake check: building zerostack in

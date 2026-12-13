@@ -46,7 +46,7 @@ let
   # hook scripts it runs.
   fenceProfiles = lib.mapAttrs' (name: entry: {
     inherit name;
-    value = builtins.fromJSON (read entry.source);
+    value = builtins.fromJSON entry.text;
   }) (lib.filterAttrs (name: _: lib.hasPrefix "fence/" name) config.xdg.configFile);
   fxHome = "${config.home.homeDirectory}/.fx";
 
@@ -81,6 +81,7 @@ in
 {
   config = {
     my.home.ai.harness.enable = true;
+    my.home.ai.harness.sandbox.enable = true;
     my.home.ai.fx.enable = true;
 
     my.home.ai.providers = [
@@ -360,10 +361,10 @@ in
               )
               (
                 lib.attrValues (
-                  builtins.intersectAttrs fenceProfiles {
+                  builtins.intersectAttrs {
                     "fence/fence.json" = { };
                     "fence/yolo.json" = { };
-                  }
+                  } fenceProfiles
                 )
               );
         message = "with fx enabled, the default sandbox profiles (fence and yolo) must allow read, write and execute on $HOME/.fx, or fx cannot start inside fence-worktree.";

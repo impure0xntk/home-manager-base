@@ -320,6 +320,8 @@ let
           ++ lib.optionals (cfg.goose.enable or false) [ "${config.xdg.configHome}/goose" ]
           ++ lib.optionals (cfg.qwen-code.enable or false) [ "${config.xdg.configHome}/qwen" ]
           ++ lib.optionals (cfg.copilot-cli.enable or false) [ "${config.xdg.configHome}/copilot" ]
+          ++ lib.optionals (cfg.fx.enable or false) [ "${config.home.homeDirectory}/.fx" ]
+          ++ lib.optionals (cfg.hermesAgent.enable or false) [ "${config.home.homeDirectory}/.hermes" ]
           ++ lib.optionals (cfg.junie.enable or false) [ "${config.xdg.dataHome}/junie" ]
           ++ lib.optionals ((tools.ctx.mcpServer or null) != null) [
             "${config.xdg.dataHome}/ctx"
@@ -337,8 +339,13 @@ let
         # and a shallow `//` merge replaces the inherited list wholesale.
         # `fs` merged through deepMerge keeps both the store paths and
         # the mount root.
-        allowRead = fs ++ lib.optionals mcpfsMountEnabled [ mountRoot ];
-        allowExecute = fs ++ lib.optionals mcpfsMountEnabled [ mountRoot ];
+        # `stateRoots` is the single writer for all three lists: the agent
+        # modules used to contribute their own `profiles` leaves, but two
+        # agents defining the same `allowRead` leaf collide and Nix keeps
+        # only one, so the other's state root silently vanishes from the
+        # render. Folding the roots in here removes the collision.
+        allowRead = fs ++ lib.optionals mcpfsMountEnabled [ mountRoot ] ++ stateRoots;
+        allowExecute = fs ++ lib.optionals mcpfsMountEnabled [ mountRoot ] ++ stateRoots;
         allowWrite = stateRoots;
       };
       command.acceptSharedBinaryCannotRuntimeDeny = coreutilsCommands;
