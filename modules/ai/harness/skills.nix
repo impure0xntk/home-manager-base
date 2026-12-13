@@ -196,7 +196,7 @@ in
           };
         };
       });
-      default = defaultSkillRepos;
+      default = { };
     };
 
   # `skillsDir` is declared here, next to `skills`, because its value is
@@ -211,17 +211,20 @@ in
     description = "Directory holding the installed shared skill tree";
   };
 
-  config = lib.mkIf cfg.harness.enable {
-    my.home.ai.harness.skillsDir = sharedSkillsTree;
-    xdg.configFile = lib.mapAttrs' (name: entry: {
-      name = "ai/skills/${name}";
-      value = entry;
-    }) flatSkills;
-    # Agent Skills common path
-    # https://agentskills.io/client-implementation/adding-skills-support#how-to-add-skills-support-to-your-agent
-    home.file = lib.mapAttrs' (name: entry: {
-      name = ".agents/skills/${name}";
-      value = entry;
-    }) flatSkills;
-  };
+  config = lib.mkMerge [
+    { my.home.ai.harness.skills = lib.mapAttrs (_name: repo: lib.mkDefault repo) defaultSkillRepos; }
+    (lib.mkIf cfg.harness.enable {
+      my.home.ai.harness.skillsDir = sharedSkillsTree;
+      xdg.configFile = lib.mapAttrs' (name: entry: {
+        name = "ai/skills/${name}";
+        value = entry;
+      }) flatSkills;
+      # Agent Skills common path
+      # https://agentskills.io/client-implementation/adding-skills-support#how-to-add-skills-support-to-your-agent
+      home.file = lib.mapAttrs' (name: entry: {
+        name = ".agents/skills/${name}";
+        value = entry;
+      }) flatSkills;
+    })
+  ];
 }
