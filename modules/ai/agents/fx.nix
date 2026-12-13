@@ -423,11 +423,24 @@ in
 
     # fx keeps every bit of its state under `$HOME/.fx` and writes there on
     # ordinary use (sessions, settings edits, hook state), so a sandbox that
-    # cannot see that directory makes fx unusable inside it. The harness
-    # sandbox folds `$HOME/.fx` into every profile's
-    # allowRead/allowWrite/allowExecute from `stateRoots` when fx is
-    # enabled, so this module contributes no profile leaves of its own:
-    # two agents defining the same leaf collide and only one survives.
+    # cannot see that directory makes fx unusable inside it. Grant read,
+    # write and execute on it in the default profiles, the same way the
+    # harness itself grants each enabled agent its state root. A profile a
+    # machine adds needs its own allowance, because the profile set is the
+    # machine's choice and this module cannot enumerate it without waiting
+    # on its own definition.
+    my.home.ai.harness.sandbox.profiles = {
+      fence.settings.filesystem = {
+        allowRead = [ fxHome ];
+        allowWrite = [ fxHome ];
+        allowExecute = [ fxHome ];
+      };
+      yolo.settings.filesystem = {
+        allowRead = [ fxHome ];
+        allowWrite = [ fxHome ];
+        allowExecute = [ fxHome ];
+      };
+    };
 
     assertions = [
       {
@@ -482,13 +495,9 @@ in
       '')
       + (lib.optionalString harness.enable ''
         if [ -e "${fxHome}/skills.orig" ]; then
-        # Same store-tree trap as hermes: the previous copy is
-        # 555/444, so restore u+w before the recursive delete or rm
-        # dies on read-only subdirectories.
-        chmod -R u+w "${fxHome}/skills" 2>/dev/null || true
-        rm -rf "${fxHome}/skills"
-        cp -rL "${fxHome}/skills.orig" "${fxHome}/skills"
-        chmod -R u+w "${fxHome}/skills"
+          rm -rf "${fxHome}/skills"
+          cp -rL "${fxHome}/skills.orig" "${fxHome}/skills"
+          chmod -R u+w "${fxHome}/skills"
         fi
       '')
     );

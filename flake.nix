@@ -65,53 +65,37 @@
       ]
     ) (system:
     let
-      # `basePkgs` only fetches the zerostack overlay source; using `pkgs`
-      # itself there would be a self-reference while `pkgs` is being
-      # defined.
-      basePkgs = import nixpkgs { inherit system; };
-      overlays = [
-        nix-pkgs.overlays.${system}
-        nix4vscode.overlays.forVscode
-        zed-extensions.overlays.default
-        # Add 3rd-party packages as overlays because no overlays are provided.
-        (final: prev: llm-agents.packages.${system})
-        (import "${basePkgs.fetchzip {
-          url = "https://github.com/gi-dellav/zerostack/archive/refs/tags/v1.8.5.tar.gz";
-          hash = "sha256-i6J+7OxXa3tD0Yq/yfHmMPf5kMn51tWvaXYzgRj6YS8=";
-        }}/nix/overlay")
-      ];
       pkgs = import nixpkgs {
-        inherit system overlays;
+        inherit system;
       };
       lib = nix-lib.lib.${system};
 
-      createModules = args: {...}: {
-        # `args` carries plain config attributes (the home-manager
-        # module's `nixpkgs` overrides). They must land under `config`,
-        # because a module carrying an explicit `config` rejects other
-        # top-level attributes; flattening them to the top level here
-        # silently dropped the overlays and broke `pkgs.hermes-agent`.
-        config = (removeAttrs args [ "imports" ]) // {
-          _module.args.inputs = {
-            inherit llm-agents;
-          };
-        };
-        imports = (args.imports or [ ])
-          ++ [
-            vscode-server.homeModules.default
-            sops-nix.homeManagerModules.sops
-            zed-extensions.homeManagerModules.default
-          ]
-          ++ (lib.flatten (
-            lib.forEach [ ./modules ] (path: lib.my.listDefaultNixDirs { inherit path; })
-          ));
+      createModules = args: {...}: args // {
+        imports = [
+          vscode-server.homeModules.default
+          sops-nix.homeManagerModules.sops
+          zed-extensions.homeManagerModules.default
+        ] ++ (lib.flatten (
+          lib.forEach [ ./modules ] (path: lib.my.listDefaultNixDirs { inherit path; })
+        ));
       };
       platform = {
         native-linux = {...}: {imports = [./platform/native-linux];};
         docker = {...}: {imports = [./platform/docker];};
         wsl = {...}: {imports = [./platform/wsl];};
       };
+      overlays = [
+        nix-pkgs.overlays.${system}
+        nix4vscode.overlays.forVscode
+        zed-extensions.overlays.default
+        # Add 3rd-party packages as overlays because no overlays are provided.
+        (final: prev: llm-agents.packages.${system})
 
+        (import "${(pkgs.fetchzip {
+          url = "https://github.com/gi-dellav/zerostack/archive/refs/tags/v1.8.5.tar.gz";
+          hash = "sha256-i6J+7OxXa3tD0Yq/yfHmMPf5kMn51tWvaXYzgRj6YS8=";
+          })}/nix/overlay")
+      ];
     in
     {
       # For nixos: import myHomeModules and overlays separately
