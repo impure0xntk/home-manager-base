@@ -20,6 +20,16 @@ let
   # (agent MCP settings, MCPFS_GROUP) are unaffected.
   defaultGroup = "global";
 
+  # Order-restoring relay (order-relay.py) in front of mcp-remote: rmcp
+  # Auto sends discover (id 0) then initialize (id 1) without waiting, and
+  # the hub's two HTTP streams can answer id 1 first, which rmcp's
+  # initialize wait rejects as uncorrelated against the late id 0 error.
+  # The relay holds that error behind the initialize result; see the
+  # relay docstring. Same writeScriptBin shape as mount-script.nix.
+  orderRelay = pkgs.writeScriptBin "mcp-order-relay" (
+    "#!${pkgs.python3.interpreter}\n" + builtins.readFile ./order-relay.py
+  );
+
   mcpRemoteGroupScript =
     server:
     pkgs.writeShellScriptBin "mcp-remote-group-${server.name}" ''
@@ -27,15 +37,32 @@ let
       encoded=$(printf %s "$group" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/#/%23/g' -e 's/?/%3F/g')
       # Transparent stdio bridge to the hub streamable HTTP endpoint: tools/list
       # passes through uncompressed, so the agent sees the real tool names and
-      # input schemas instead of a compressed frontend. nixpkgs mcp-proxy wraps
-      # httpx, which honours the process proxy env: a socks ALL_PROXY needs
-      # socksio (not vendored), and the hub is a LAN peer that must never go
-      # through an outbound proxy, so strip the socks vars and pin NO_PROXY.
-      unset all_proxy ALL_PROXY
-      export NO_PROXY="''${NO_PROXY:+$NO_PROXY,}${server.host}"
-      export no_proxy="$NO_PROXY"
-      exec ${lib.getExe pkgs.mcp-proxy} --transport streamablehttp \
-        http://${server.host}:${builtins.toString server.port}/groups/$encoded/mcp
+      # input schemas instead of a compressed frontend. mcp-remote comes from
+      # llm-agents.nix (pkgs.mcp-remote, 0.18.3). --protocol legacy is
+      # load-bearing for mcpfs: rmcp starts with server/discover (id 0), gets
+      # the hub's correlated -32601, then falls back to initialize (id 1).
+      # --protocol auto instead probes with its own discover (id
+      # "mcp-remote-discover-1", _meta protocolVersion 2026-07-28), times out
+      # because the legacy hub rejected that probe before answering, and then
+      # forwards initialize; the hub's error for the client's discover also
+      # reaches mcpfs, whose expect_response rejects id 0 against id 1.
+      # Legacy forwarding alone is still racy: the hub answers id 1 over
+      # its stream before id 0's error over the other, and rmcp aborts on
+      # the late id 0. The order relay below removes that race entirely
+      # (verified: initialize-first mounts, plain legacy usually aborts).
+      # --allow-http is required for the plain-HTTP LAN hub URL; without it
+      # mcp-remote exits before connecting.
+      # --no-oauth: the hub is unauthenticated, so a 401 must error out rather
+      # than open a browser sign-in flow inside the bridge.
+      # Logs go to stderr (mcp-remote's log/debugLog), keeping stdout pure
+      # JSON-RPC. Proxy env is not read without --enable-proxy, so the LAN hub
+      # is reached directly regardless of ALL_PROXY.
+      backend_cmd=$(printf '%s\n' \
+        ${lib.getExe pkgs.mcp-remote} \
+        "http://${server.host}:${builtins.toString server.port}/groups/$encoded/mcp" \
+        --protocol legacy --no-oauth --transport http-only --allow-http)
+      export MCP_ORDER_CMD=$(printf '%s\n' "$backend_cmd" | ${lib.getExe pkgs.jq} -R . | ${lib.getExe pkgs.jq} -s .)
+      exec ${lib.getExe orderRelay} "$@"
     '';
 
   # Mount the stdio bridge above through mcpfs, so the group's tools,

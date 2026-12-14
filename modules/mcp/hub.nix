@@ -21,7 +21,7 @@ let
 
   # The prompt the harness appends to `harness.agentsMd`, gated on this hub
   # being enabled and mcpfs being off. The stdio bridges are transparent
-  # (nixpkgs mcp-proxy), so hub tools arrive with their real names and
+  # (llm-agents.nix mcp-remote), so hub tools arrive with their real names and
   # schemas resident in the agent: no schema round trip is needed, and no
   # fragment should name wrapper tools that no longer exist.
   #

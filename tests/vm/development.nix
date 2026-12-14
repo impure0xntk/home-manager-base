@@ -303,7 +303,7 @@ pkgsWithOverlays.testers.runNixOSTest {
     machine.succeed("test -f /home/mx/.config/fence/yolo.json")
 
     # --- mcp hub: bridge script on PATH and pinned to the loopback hub.
-    # Do not execute it: --help would start mcp-proxy against localhost,
+    # Do not execute it: --help would start mcp-remote against localhost,
     # which is unreachable from the VM.
     machine.succeed("test -x /etc/profiles/per-user/mx/bin/mcp-remote-group-primary")
     machine.succeed("grep -q 'http://localhost:16616/groups/' /etc/profiles/per-user/mx/bin/mcp-remote-group-primary")
