@@ -90,6 +90,8 @@ in
       nvd
       nurl
       hydra-check
+      nix-update # update package versions/hashes in nix expressions
+      flake-edit # edit flake.nix inputs (follow/pin/update)
     ];
 
     programs.nh = {
