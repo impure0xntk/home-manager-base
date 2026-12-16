@@ -361,6 +361,35 @@ in
       };
     };
 
+    codexPreTool = {
+      package = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = pkgs.writeShellApplication {
+          name = "codex-pre-tool";
+          text = lib.removePrefix "#!/usr/bin/env bash\n" (builtins.readFile ./hooks/codex-pre-tool.sh);
+          runtimeInputs = [
+            pkgs.jq
+            pkgs.coreutils
+          ];
+        };
+        defaultText = lib.literalExpression ''pkgs.writeShellApplication { name = "codex-pre-tool"; ... }'';
+        description = ''
+          Codex PreToolUse hook that runs the rtk command rewrite and
+          the fence command audit in ONE process, in that order.
+          Codex executes every matching command hook for an event in
+          parallel, so splitting the rewrite and the audit across two
+          hooks could never guarantee the audit judged the rewritten
+          command; here the audit sees the exact string codex will run,
+          and a fence deny wins over the rewrite (no `allow` added).
+          The rewrite gains `allow` only when rtk carried no explicit
+          `permissionDecision` of its own, so a deny/ask from rtk is
+          never rewritten. Arguments are `<rtk-binary>` and, when the
+          sandbox is enabled, `<fence-audit-binary>`.
+        '';
+      };
+    };
+
     translatePrompt = {
       package = lib.mkOption {
         type = lib.types.package;

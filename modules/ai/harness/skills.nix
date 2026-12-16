@@ -152,7 +152,19 @@ let
     )
   ) skillDerivationSet;
 
-  flatSkills = builtins.foldl' (acc: skills: acc // skills) { } (builtins.attrValues repoSkills);
+  # Same-named skills from different repos must not silently overwrite
+  # each other: `//` would keep the last one and hide the collision.
+  skillOwners = lib.foldl' (
+    acc: repoName:
+    lib.foldl' (
+      owners: skillName:
+      owners // { ${skillName} = (owners.${skillName} or [ ]) ++ [ repoName ]; }
+    ) acc (lib.attrNames repoSkills.${repoName})
+  ) { } (lib.attrNames repoSkills);
+  skillCollisions = lib.filterAttrs (_: owners: lib.length owners > 1) skillOwners;
+  flatSkills =
+    assert skillCollisions == { } || throw "harness skills collide across repositories: ${lib.concatStringsSep ", " (lib.mapAttrsToList (name: owners: "${name} (${lib.concatStringsSep ", " owners})") skillCollisions)}";
+    builtins.foldl' (acc: skills: acc // skills) { } (builtins.attrValues repoSkills) ;
 
   # The one shared skill tree, built independently of `home-files` so
   # agents can link to it without a module cycle back into `home.file`.

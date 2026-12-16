@@ -1,15 +1,10 @@
 # The fence command audit is the only thing standing between a shell call and
 # the deny list the sandbox module declares, so assert the wiring rather than
-# the script: both agents must run the same packaged hook, it must run after
-# rtk's rewrite rather than before it, and jcode must reach it through the
-# adapter that turns fence's JSON deny into its exit-code form.
-#
-# Order is asserted, not assumed. rtk rewrites `git commit` to `rtk git
-# commit` and fence matches a rule as a literal prefix, so a hook listed first
-# would ask fence about a command no agent runs. The audit normalises the
-# launcher off, which makes either position give the same verdict -- and that
-# is exactly why a silent reordering could not be caught by a functional test
-# and has to be pinned here.
+# the script: both agents must run the same packaged hook, codex must sequence
+# rtk rewrite before the audit in one hook (codex runs matching command hooks
+# in parallel, so two entries would audit the pre-rewrite command), and jcode
+# must reach it through the adapter that turns fence's JSON deny into its
+# exit-code form.
 { config, lib, ... }:
 let
   harness = config.my.home.ai.harness;
@@ -34,16 +29,62 @@ let
           go (i + 1) (builtins.tail xs);
     in
     go 0 list;
-  # The rtk entry is a `bash -lc '... rtk hook claude ...'` command line, not
-  # the bare rtk path, so the order check matches on the rtk store path
-  # appearing inside the command rather than on exact element equality.
+
+  # The merged hook is a single command line: codex-pre-tool binary, then the
+  # rtk binary, then (when the sandbox is on) the fence-audit binary. Codex
+  # runs matching command hooks in parallel, so rtk and the audit as two
+  # entries would race: the audit would see the pre-rewrite command. Sequencing
+  # inside one hook is the only order codex guarantees. What used to be checked
+  # as "audit after rtk" across entries is now checked as argument order
+  # inside the single command, plus the merge itself (exactly one Bash
+  # PreToolUse entry, and it is the merged hook).
   # Strip string context first: a store path embedded in a regex/substring
   # pattern is rejected by the evaluator.
   stripCtx = builtins.unsafeDiscardStringContext;
-  rtkHookIndex = findIndex (
-    c: lib.hasInfix (stripCtx harness.codingAgentTools.rtk.package.outPath) (stripCtx c)
+  codexPreToolExe = lib.getExe harness.hooks.codexPreTool.package;
+  mergedIndex = findIndex (
+    c: lib.hasInfix (stripCtx codexPreToolExe) (stripCtx c)
   ) codexHookCommands;
-  auditHookIndex = findIndex (c: lib.hasInfix (stripCtx audit) (stripCtx c)) codexHookCommands;
+  mergedCommand =
+    if mergedIndex == -1 then "" else builtins.elemAt codexHookCommands mergedIndex;
+
+  # Character position of the first occurrence of `needle` in `haystack`,
+  # or -1. Both operands are context-stripped by the caller.
+  firstPos =
+    needle: haystack:
+    let
+      n = lib.stringLength needle;
+      go =
+        i: xs:
+        if xs == [ ] then
+          -1
+        else if lib.concatStrings (lib.take n xs) == needle then
+          i
+        else
+          go (i + 1) (builtins.tail xs);
+    in
+    go 0 (lib.stringToCharacters haystack);
+
+  occurrences = {
+    rtk = firstPos (stripCtx harness.codingAgentTools.rtk.package.outPath) (stripCtx mergedCommand);
+    audit = firstPos (stripCtx audit) (stripCtx mergedCommand);
+  };
+
+  codexBashEntries = lib.filter (
+    entry: lib.any (hook: (hook.matcher or "") == "Bash") entry.hooks
+  ) codexPreToolUse;
+  singleMergedHook = lib.length codexBashEntries == 1 && mergedIndex != -1;
+  auditAfterRtk = occurrences.rtk != -1 && occurrences.audit > occurrences.rtk;
+
+  # The merged hook must never rewrite an explicit permission decision. Real
+  # rtk output for a rewrite carries `updatedInput` and no
+  # `permissionDecision` at all, and codex would otherwise ask for approval on
+  # a command rtk itself generated -- so codex-pre-tool adds `allow` only when
+  # the decision is absent. That logic lives in the codex-pre-tool script (see
+  # test_codex_pre_tool.py), not in this command line; here we pin the wiring:
+  # the merged entry exists and no leftover inline jq filter re-emits a
+  # decision. The old pre-fix shape turned a `deny` into an `allow`; it must
+  # stay gone.
 
   jcodeHooks = config.xdg.configFile."jcode/config.toml.orig";
   jcodeParsed = builtins.fromTOML (
@@ -67,12 +108,18 @@ in
 
     assertions = [
       {
-        assertion = lib.elem audit codexHookCommands;
-        message = "codex must run the fence command audit on Bash calls, or the sandbox deny list never reaches a session that never enters a fence.";
+        assertion = singleMergedHook;
+        message = "codex must run exactly one Bash PreToolUse entry (the merged codex-pre-tool hook); codex runs matching command hooks in parallel, so separate rtk and fence-audit entries would race and the audit would see the pre-rewrite command.";
       }
       {
-        assertion = auditHookIndex != -1 && rtkHookIndex != -1 && auditHookIndex > rtkHookIndex;
-        message = "the fence audit must run after the rtk rewrite: in front of it, fence is asked about `git commit` for a command rtk has not rewritten yet, and after it, about the rtk form -- either way the launcher has to be normalised off before the verdict means anything.";
+        assertion = auditAfterRtk;
+        message = "the merged codex-pre-tool command must pass the rtk binary before the fence-audit binary: the script runs rtk first and audits the rewritten command, so an audit argument ahead of rtk would audit the form no agent runs.";
+      }
+      {
+        assertion =
+          !lib.hasInfix "permissionDecision //" mergedCommand
+          && !lib.hasInfix "!= \"allow\"" mergedCommand;
+        message = "no inline permission-decision filter may remain in the codex hook command: the allow-only-when-absent logic lives in codex-pre-tool.sh (covered by test_codex_pre_tool.py), and an inline rewrite would turn a `deny` into an `allow` and bypass the permission layer.";
       }
       {
         assertion = jcodeRunsAudit;

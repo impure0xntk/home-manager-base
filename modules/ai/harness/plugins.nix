@@ -13,10 +13,22 @@ let
   installAgentPlugins = plugins:
     lib.concatStringsSep "\n" (
       lib.mapAttrsToList (pluginName: pkg: ''
-        rm -rf "${config.home.homeDirectory}/.agents/plugins/${pluginName}"
+        pluginDest="${config.home.homeDirectory}/.agents/plugins/${pluginName}"
         mkdir -p "${config.home.homeDirectory}/.agents/plugins"
-        cp -r "${pkg}/." "${config.home.homeDirectory}/.agents/plugins/${pluginName}"
-        chmod -R u+w "${config.home.homeDirectory}/.agents/plugins/${pluginName}"
+        # Stage beside the destination and rename into place, so a failed
+        # copy never leaves a half-installed plugin behind.
+        pluginStage=$(mktemp -d "${config.home.homeDirectory}/.agents/plugins/.${pluginName}.stage.XXXXXX")
+        trap 'rm -rf -- "$pluginStage" "$pluginDest.old.$$"' EXIT
+        cp -r "${pkg}/." "$pluginStage"
+        chmod -R u+w "$pluginStage"
+        rm -rf "$pluginDest.old.$$"
+        if [ -e "$pluginDest" ]; then mv "$pluginDest" "$pluginDest.old.$$"; fi
+        if ! mv "$pluginStage" "$pluginDest"; then
+          if [ -e "$pluginDest.old.$$" ]; then mv "$pluginDest.old.$$" "$pluginDest"; fi
+          exit 1
+        fi
+        rm -rf "$pluginDest.old.$$"
+        trap - EXIT
       '') plugins
     );
 

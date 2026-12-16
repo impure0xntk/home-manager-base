@@ -17,10 +17,16 @@ declarations and modules/ai/harness/hooks.nix for the projection):
 - range formatting (Java) rewrites only the edited line ranges.
 
 Files are picked from the payload's path fields and codex apply_patch
-headers, plus jcode's JCODE_HOOK_TOUCHED_PATHS. A missing tool, a timeout
-or any other exception skips that lane silently, and the exit code is
-always 0: a hook that cannot check must not break the edit flow. This
-contract is inherited from .agents/plugins/nix-syntax-check/scripts/check-nix.py.
+headers, plus jcode's JCODE_HOOK_TOUCHED_PATHS. Four outcomes stay
+distinct in the report, so "nothing to report" is never mistaken for
+"verified": PASS (lane ran clean), FAIL (lane ran and found a
+problem), SKIP (a lane exists but could not run -- reported with its
+cause, unavailable vs timeout), and UNCHECKED (no lane declares the
+extension at all). A PostToolUse `decision: block` does not undo the
+edit that already happened; it replaces the tool result with the
+reason so the model fixes the file. The exit code is always 0: a hook
+that cannot check must not break the edit flow. This contract is
+inherited from .agents/plugins/nix-syntax-check/scripts/check-nix.py.
 """
 
 from __future__ import annotations
@@ -41,9 +47,9 @@ import sys
 TREE_SITTER_BASENAMES = ("tree-sitter",)
 TREE_SITTER_ERROR_RE = re.compile(r"\(ERROR|\(MISSING|^\s*ERROR\b", re.MULTILINE)
 
-SYNTAX_TIMEOUT_SECS = 20
-DIAG_TIMEOUT_SECS = 30
-FORMAT_TIMEOUT_SECS = 30
+SYNTAX_TIMEOUT_SECS = int(os.environ.get("TOOLING_CHECK_SYNTAX_TIMEOUT", "20"))
+DIAG_TIMEOUT_SECS = int(os.environ.get("TOOLING_CHECK_DIAG_TIMEOUT", "30"))
+FORMAT_TIMEOUT_SECS = int(os.environ.get("TOOLING_CHECK_FORMAT_TIMEOUT", "30"))
 MAX_REPORT = 1200
 RANGE_MARGIN = 3
 # codex's apply_patch carries the target paths inside the patch text only.
@@ -143,16 +149,25 @@ def substitute(token: str, path: str, start: int | None = None, end: int | None 
 
 
 def run(argv: list[str], timeout: int, stdin_bytes: bytes | None = None):
-    """Run argv; return the CompletedProcess or None when it cannot run."""
+    """Run argv; return (result, reason).
+
+    `reason` is None when the process ran, else "timeout" or
+    "unavailable" -- the two skip causes are reported apart, because a
+    checker that does not exist and a checker that hangs are different
+    failures to chase. Kept as a pair (not exceptions) so callers that
+    only care about the result can ignore the reason.
+    """
     try:
         return subprocess.run(
             argv,
             input=stdin_bytes,
             capture_output=True,
             timeout=timeout,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+        ), None
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except OSError:
+        return None, "unavailable"
 
 
 def output_text(result) -> str:
@@ -204,7 +219,7 @@ def ranges_from_git_diff(path: str) -> list[tuple[int, int]]:
     if not shutil.which("git"):
         return []
     directory = os.path.dirname(path) or "/"
-    result = run(
+    result, _ = run(
         ["git", "-C", directory, "diff", "-U0", "--no-color", "--", path],
         timeout=FORMAT_TIMEOUT_SECS,
     )
@@ -220,7 +235,7 @@ def ranges_from_git_diff(path: str) -> list[tuple[int, int]]:
         return ranges
     # No diff hunk: an untracked (just added) file formats as a whole, a
     # tracked unchanged file has nothing to reformat.
-    tracked = run(
+    tracked, _ = run(
         ["git", "-C", directory, "ls-files", "--error-unmatch", "--", path],
         timeout=FORMAT_TIMEOUT_SECS,
     )
@@ -286,11 +301,17 @@ def syntax_failed(argv: list[str], result) -> str | None:
     return None
 
 
-def run_syntax(command, path: str, blocking: bool, failures: list, infos: list) -> None:
+def run_syntax(command, path: str, blocking: bool, failures: list, infos: list, skipped: list) -> None:
     argv = [substitute(token, path) for token in command.get("command", [])]
     if not argv:
         return
-    detail = syntax_failed(argv, run(argv, timeout=SYNTAX_TIMEOUT_SECS))
+    result, reason = run(argv, timeout=SYNTAX_TIMEOUT_SECS)
+    if result is None:
+        # Cannot run is not a pass: name the lane and the cause so a
+        # silent skip is distinguishable from a verified file below.
+        skipped.append(f"{path}: {os.path.basename(argv[0])} {reason or 'unavailable'}")
+        return
+    detail = syntax_failed(argv, result)
     if detail is None:
         return
     if is_tree_sitter(argv):
@@ -302,19 +323,19 @@ def run_syntax(command, path: str, blocking: bool, failures: list, infos: list) 
 
 
 def check_file(
-    path: str, entry: dict, payload: dict, failures: list[str], infos: list[str]
+    path: str, entry: dict, payload: dict, failures: list[str], infos: list[str], skipped: list[str]
 ) -> None:
     syntax = entry.get("syntax")
     if syntax:
-        run_syntax(syntax, path, syntax.get("blocking", True), failures, infos)
+        run_syntax(syntax, path, syntax.get("blocking", True), failures, infos, skipped)
 
     tree_sitter = entry.get("treeSitterSyntax")
     if tree_sitter:
-        run_syntax(tree_sitter, path, tree_sitter.get("blocking", False), failures, infos)
+        run_syntax(tree_sitter, path, tree_sitter.get("blocking", False), failures, infos, skipped)
 
     for diagnostic in entry.get("diagnostics") or []:
         argv = [substitute(token, path) for token in diagnostic.get("command", [])]
-        result = run(argv, timeout=DIAG_TIMEOUT_SECS) if argv else None
+        result, _ = run(argv, timeout=DIAG_TIMEOUT_SECS) if argv else (None, None)
         if result is not None and result.returncode != 0:
             detail = output_text(result)
             if detail:
@@ -338,7 +359,7 @@ def check_file(
             original = open(path, "rb").read()
         except OSError:
             return
-        result = run(range_argv(command, path, ranges), timeout=FORMAT_TIMEOUT_SECS, stdin_bytes=original)
+        result, _ = run(range_argv(command, path, ranges), timeout=FORMAT_TIMEOUT_SECS, stdin_bytes=original)
         if result is None or result.returncode != 0 or not result.stdout:
             return
         if result.stdout != original:
@@ -351,7 +372,7 @@ def check_file(
         run([substitute(token, path) for token in command], timeout=FORMAT_TIMEOUT_SECS)
     elif rewrite == "checkOnly":
         argv = [substitute(token, path) for token in command]
-        result = run(argv, timeout=FORMAT_TIMEOUT_SECS)
+        result, _ = run(argv, timeout=FORMAT_TIMEOUT_SECS)
         if result is not None and result.returncode != 0:
             detail = output_text(result)
             if detail:
@@ -408,6 +429,8 @@ def main() -> int:
 
     failures: list[str] = []
     infos: list[str] = []
+    skipped: list[str] = []
+    unchecked: list[str] = []
     seen: set[str] = set()
     for candidate in collect_paths(payload):
         path = resolve(str(base_dir), candidate)
@@ -415,16 +438,34 @@ def main() -> int:
             continue
         entry = by_extension.get(os.path.splitext(path)[1].lower())
         if entry is None:
+            # No lane declares this extension at all. That is neither a
+            # pass nor a skip: the file was never eligible for checking,
+            # and reporting it as such keeps "uncovered" distinct from
+            # "verified" when the language set grows.
+            unchecked.append(path)
             continue
         seen.add(path)
-        check_file(path, entry, payload, failures, infos)
+        check_file(path, entry, payload, failures, infos, skipped)
 
     syntax_report = ""
     if failures:
         syntax_report = "syntax check failed:\n" + "\n\n".join(failures)
         syntax_report += "\nFix the syntax error before continuing."
     info_report = "\n\n".join(infos)
-    full_report = "\n\n".join(part for part in (syntax_report, info_report) if part)
+    # PASS/FAIL is not the whole story: a lane that could not run at all
+    # (missing tool, timeout) is SKIP, reported apart so "no output" is
+    # never mistaken for "verified". Blocking still follows failures only;
+    # a dead checker must not break the edit flow. UNCHECKED files have no
+    # lane at all -- a fourth state, distinct from both.
+    skip_report = ""
+    if skipped:
+        skip_report = "verification skipped:\n" + "\n".join(skipped)
+    unchecked_report = ""
+    if unchecked:
+        unchecked_report = "no verification lane for:\n" + "\n".join(unchecked)
+    full_report = "\n\n".join(
+        part for part in (syntax_report, skip_report, unchecked_report, info_report) if part
+    )
     if full_report:
         print(full_report, file=sys.stderr)
 
