@@ -43,7 +43,7 @@ in
           && lib.hasInfix "'MCP_FILTER_INCLUDE=" wrapperText
           && lib.hasInfix "'MCP_FILTER_EXCLUDE=" wrapperText
           && lib.hasInfix "'MCP_FILTER_CMD=[" wrapperText
-          && lib.hasInfix "\\\"" wrapperText;
+          && lib.hasInfix "\"" wrapperText;
         message = "Mount wrapper must shell-escape the filter env so the JSON in MCP_FILTER_CMD keeps its quotes through bash and env.";
       }
     ];

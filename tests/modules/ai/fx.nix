@@ -346,7 +346,7 @@ in
         # machine adds is outside this module's reach (see fx.nix) and is
         # not asserted here.
         assertion =
-          lib.all (name: builtins.hasAttr "fence/${name}.json" fenceProfiles) [
+          lib.all (name: builtins.hasAttr ("fence/" + name + ".json") fenceProfiles) [
             "fence"
             "yolo"
           ]
@@ -360,10 +360,10 @@ in
               )
               (
                 lib.attrValues (
-                  builtins.intersectAttrs fenceProfiles {
+                  builtins.intersectAttrs {
                     "fence/fence.json" = { };
                     "fence/yolo.json" = { };
-                  }
+                  } fenceProfiles
                 )
               );
         message = "with fx enabled, the default sandbox profiles (fence and yolo) must allow read, write and execute on $HOME/.fx, or fx cannot start inside fence-worktree.";

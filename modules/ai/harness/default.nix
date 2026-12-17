@@ -9,6 +9,7 @@
     ./mcp.nix
     ./plugins.nix
     ./hooks.nix
+    ./notify.nix
     ./sandbox
   ];
 }

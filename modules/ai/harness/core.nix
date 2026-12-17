@@ -12,6 +12,13 @@ let
   # root or server list -- mcpfs.nix owns both.
   mcpfsCommand = config.my.home.ai.harness.hooks.mcpfsTools.command;
   mcpfsEnabled = mcpfsCommand != "";
+  # Shared lifecycle notification commands (notify.nix): empty strings when
+  # notifications or the event are off, so the plugin below splices them in
+  # with lib.optionals and declares no empty hook group.
+  notifyCommands = config.my.home.ai.harness.notify.commands;
+  notifyComplete = notifyCommands.complete;
+  notifyApproval = notifyCommands.approval;
+  notifySessionEnd = notifyCommands.sessionEnd;
 in
 {
   options.my.home.ai.harness =
@@ -119,17 +126,55 @@ in
                   ];
                 }
               ];
-              Stop = [
-                {
-                  hooks = [
-                    {
-                      type = "command";
-                      command = "${pkgs.libnotify}/bin/notify-send --category \"Agent\" --expire-time 10 \"Task completed.\"";
-                      timeout = 10;
-                    }
-                  ];
-                }
-              ];
+              Stop =
+                lib.optionals (notifyComplete != "") [
+                  {
+                    hooks = [
+                      {
+                        type = "command";
+                        command = notifyComplete;
+                        timeout = 10;
+                      }
+                    ];
+                  }
+                ];
+              Notification =
+                lib.optionals (notifyApproval != "") [
+                  {
+                    matcher = "permission_prompt";
+                    hooks = [
+                      {
+                        type = "command";
+                        command = notifyApproval;
+                        timeout = 10;
+                      }
+                    ];
+                  }
+                ];
+              PermissionRequest =
+                lib.optionals (notifyApproval != "") [
+                  {
+                    hooks = [
+                      {
+                        type = "command";
+                        command = notifyApproval;
+                        timeout = 10;
+                      }
+                    ];
+                  }
+                ];
+              SessionEnd =
+                lib.optionals (notifySessionEnd != "") [
+                  {
+                    hooks = [
+                      {
+                        type = "command";
+                        command = notifySessionEnd;
+                        timeout = 10;
+                      }
+                    ];
+                  }
+                ];
             };
           };
         };

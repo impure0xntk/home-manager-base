@@ -39,6 +39,14 @@ let
   mcpfsCommand = harness.hooks.mcpfsTools.command;
   mcpfsEnabled = mcpfsCommand != "";
 
+  # Shared lifecycle notification commands (harness/notify.nix): empty when
+  # notifications or the event are off. Junie speaks the same dialect, so
+  # the dispatcher is wired unmodified like the other harness scripts.
+  notifyCommands = harness.notify.commands;
+  notifyComplete = notifyCommands.complete;
+  notifyApproval = notifyCommands.approval;
+  notifySessionEnd = notifyCommands.sessionEnd;
+
   harnessHooks = lib.optionalAttrs harness.enable {
     SessionStart = [
       {
@@ -126,6 +134,43 @@ let
         ];
       }
     ];
+    Stop =
+      lib.optionals (notifyComplete != "") [
+        {
+          hooks = [
+            {
+              type = "command";
+              command = notifyComplete;
+              timeout = 10;
+            }
+          ];
+        }
+      ];
+    Notification =
+      lib.optionals (notifyApproval != "") [
+        {
+          matcher = "permission_prompt";
+          hooks = [
+            {
+              type = "command";
+              command = notifyApproval;
+              timeout = 10;
+            }
+          ];
+        }
+      ];
+    SessionEnd =
+      lib.optionals (notifySessionEnd != "") [
+        {
+          hooks = [
+            {
+              type = "command";
+              command = notifySessionEnd;
+              timeout = 10;
+            }
+          ];
+        }
+      ];
   };
 
   # stdio MCP servers shared through the harness tool registry. Junie's

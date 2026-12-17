@@ -158,6 +158,16 @@ let
   mcpfsEnabled = mcpfsCommand != "";
   hasCodegraph = builtins.hasAttr "codegraph" harness.codingAgentTools;
 
+  # Shared lifecycle notification commands (harness/notify.nix): empty when
+  # notifications or the event are off. Approval rides on Notification with
+  # no matcher: fx matches matchers against a context string the hook test
+  # cannot reproduce, so an unanchored pattern would silently stop the hook
+  # (see the note above).
+  notifyCommands = harness.notify.commands;
+  notifyComplete = notifyCommands.complete;
+  notifyApproval = notifyCommands.approval;
+  notifySessionEnd = notifyCommands.sessionEnd;
+
   translateForFx = pkgs.writeShellApplication {
     name = "translate-for-fx";
     text = ''
@@ -270,6 +280,42 @@ let
           ];
         }
       ];
+      Stop =
+        lib.optionals (notifyComplete != "") [
+          {
+            hooks = [
+              {
+                type = "command";
+                command = notifyComplete;
+                timeout = 10;
+              }
+            ];
+          }
+        ];
+      Notification =
+        lib.optionals (notifyApproval != "") [
+          {
+            hooks = [
+              {
+                type = "command";
+                command = notifyApproval;
+                timeout = 10;
+              }
+            ];
+          }
+        ];
+      SessionEnd =
+        lib.optionals (notifySessionEnd != "") [
+          {
+            hooks = [
+              {
+                type = "command";
+                command = notifySessionEnd;
+                timeout = 10;
+              }
+            ];
+          }
+        ];
     })
   );
 
@@ -423,24 +469,11 @@ in
 
     # fx keeps every bit of its state under `$HOME/.fx` and writes there on
     # ordinary use (sessions, settings edits, hook state), so a sandbox that
-    # cannot see that directory makes fx unusable inside it. Grant read,
-    # write and execute on it in the default profiles, the same way the
-    # harness itself grants each enabled agent its state root. A profile a
-    # machine adds needs its own allowance, because the profile set is the
-    # machine's choice and this module cannot enumerate it without waiting
-    # on its own definition.
-    my.home.ai.harness.sandbox.profiles = {
-      fence.settings.filesystem = {
-        allowRead = [ fxHome ];
-        allowWrite = [ fxHome ];
-        allowExecute = [ fxHome ];
-      };
-      yolo.settings.filesystem = {
-        allowRead = [ fxHome ];
-        allowWrite = [ fxHome ];
-        allowExecute = [ fxHome ];
-      };
-    };
+    # cannot see that directory makes fx unusable inside it. The harness
+    # sandbox folds `$HOME/.fx` into every profile's
+    # allowRead/allowWrite/allowExecute from `stateRoots` when fx is
+    # enabled, so this module contributes no profile leaves of its own:
+    # two agents defining the same leaf collide and only one survives.
 
     assertions = [
       {

@@ -205,6 +205,36 @@ let
     }
   ];
 
+  # Shared lifecycle notification commands (harness/notify.nix): empty when
+  # notifications or the event are off. The dispatcher always exits 0, but
+  # zerostack waits on hooks synchronously, so keep the hook timeout tight
+  # and only declare the event when a command exists.
+  notifyCommands = harness.notify.commands;
+  notifyComplete = notifyCommands.complete;
+  notifyApproval = notifyCommands.approval;
+  notifySessionEnd = notifyCommands.sessionEnd;
+  stopHooks = lib.optionals (notifyComplete != "") [
+    {
+      type = "command";
+      command = notifyComplete;
+      timeout = 10;
+    }
+  ];
+  notificationHooks = lib.optionals (notifyApproval != "") [
+    {
+      type = "command";
+      command = notifyApproval;
+      timeout = 10;
+    }
+  ];
+  sessionEndHooks = lib.optionals (notifySessionEnd != "") [
+    {
+      type = "command";
+      command = notifySessionEnd;
+      timeout = 10;
+    }
+  ];
+
   generatedHookSettings = {
     hooks =
       (lib.optionalAttrs (sessionStartHooks != [ ]) {
@@ -220,6 +250,20 @@ let
       })
       // (lib.optionalAttrs (postToolHooks != [ ]) {
         PostToolUse = [ { hooks = postToolHooks; } ];
+      })
+      // (lib.optionalAttrs (stopHooks != [ ]) {
+        Stop = [ { hooks = stopHooks; } ];
+      })
+      // (lib.optionalAttrs (notificationHooks != [ ]) {
+        Notification = [
+          {
+            matcher = "permission_prompt";
+            hooks = notificationHooks;
+          }
+        ];
+      })
+      // (lib.optionalAttrs (sessionEndHooks != [ ]) {
+        SessionEnd = [ { hooks = sessionEndHooks; } ];
       });
   };
 

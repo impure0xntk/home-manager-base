@@ -159,6 +159,15 @@ let
   mcpfsCommand = harness.hooks.mcpfsTools.command;
   mcpfsEnabled = mcpfsCommand != "";
 
+  # Shared lifecycle notification commands (harness/notify.nix): empty when
+  # notifications or the event are off. jcode observers carry their state in
+  # JCODE_HOOK_* env vars, which notify-dispatch.sh reads; there is no stdin
+  # payload to drain. jcode has no approval-prompt hook, so approval is not
+  # wired here.
+  notifyCommands = harness.notify.commands;
+  notifyComplete = notifyCommands.complete;
+  notifySessionEnd = notifyCommands.sessionEnd;
+
   harnessHooks = lib.optionalAttrs harness.enable {
     hooks = {
       session_start = [
@@ -178,6 +187,8 @@ let
         "${lib.getExe harness.hooks.diffLintCheckFeedback.package}"
       ];
       post_tool_feedback_timeout_ms = 180000;
+      turn_end = lib.optionals (notifyComplete != "") [ notifyComplete ];
+      session_end = lib.optionals (notifySessionEnd != "") [ notifySessionEnd ];
     };
   };
 

@@ -42,14 +42,21 @@ in
       # env values, command/args, and (for the filtered path) the JSON
       # filter command, whose double quotes bash would otherwise strip
       # before env could hand MCP_FILTER_CMD to the filter proxy.
+      # The filter env assignments are single-quoted as whole words:
+      # escapeShellArgs leaves a bare `KEY=value` unquoted, so the JSON
+      # double quotes inside MCP_FILTER_CMD would be consumed by bash
+      # word splitting before env ever sees them. Quoting the assignment
+      # keeps the JSON intact through bash and env; the proxy parses it
+      # back with json.loads.
+      quoteArg = s: "'" + s + "'";
       spec =
         if hasFilters then
-          lib.escapeShellArgs [
-            (lib.getExe' pkgs.coreutils "env")
-            "MCP_FILTER_INCLUDE=${lib.concatStringsSep "," mcp.includeTools}"
-            "MCP_FILTER_EXCLUDE=${lib.concatStringsSep "," (lib.unique mcp.excludeTools)}"
-            "MCP_FILTER_CMD=${builtins.toJSON backendCmd}"
-            (lib.getExe filterProxy)
+          lib.concatStringsSep " " [
+            (lib.escapeShellArg (lib.getExe' pkgs.coreutils "env"))
+            (quoteArg "MCP_FILTER_INCLUDE=${lib.concatStringsSep "," mcp.includeTools}")
+            (quoteArg "MCP_FILTER_EXCLUDE=${lib.concatStringsSep "," (lib.sort (a: b: a < b) (lib.unique mcp.excludeTools))}")
+            (quoteArg "MCP_FILTER_CMD=${builtins.toJSON backendCmd}")
+            (lib.escapeShellArg (lib.getExe filterProxy))
           ]
         else
           lib.escapeShellArgs backendCmd;

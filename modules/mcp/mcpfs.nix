@@ -76,10 +76,14 @@ let
       call. When several servers are mounted, a merged `tools/` also
       appears at the mount root; colliding names are exposed as
       `tools/<server>:<tool>`.
+    - Without a mount (mcpfs off), learn a server's tool schema with
+      `server_get_tool_schema --help` followed by `server_get_tool_schema`
+      itself; the mount `--help` form above is the same lookup offline.
     - Executing a tool script is a real MCP call with side effects --
       the read-only filesystem only describes how it looks, not what it
       does. Tools are exposed uncompressed: `<server>/tools/<name>` is
-      the real tool, with its real schema on `--help`. There is no
+      the real tool, with its real schema on `--help`. Use
+      `server_get_tool_schema --help` when no mount answers; there is no
       schema-wrapper fallback.
     - The mount is a shared host resource managed by the
       `mcpfs-mount-<server>` user service; do not unmount it, start it

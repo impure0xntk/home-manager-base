@@ -97,6 +97,14 @@ let
   mcpfsCommand = harness.hooks.mcpfsTools.command;
   mcpfsEnabled = mcpfsCommand != "";
 
+  # Shared lifecycle notification commands (harness/notify.nix): empty when
+  # notifications or the event are off. qwen ignores plugin hooks/, so like
+  # SessionStart these ride in settings.json.
+  notifyCommands = harness.notify.commands;
+  notifyComplete = notifyCommands.complete;
+  notifyApproval = notifyCommands.approval;
+  notifySessionEnd = notifyCommands.sessionEnd;
+
   harnessHooks = {
     SessionStart = [
       {
@@ -173,6 +181,43 @@ let
         ];
       }
     ];
+    Stop =
+      lib.optionals (notifyComplete != "") [
+        {
+          hooks = [
+            {
+              type = "command";
+              command = notifyComplete;
+              timeout = 10;
+            }
+          ];
+        }
+      ];
+    Notification =
+      lib.optionals (notifyApproval != "") [
+        {
+          matcher = "permission_prompt";
+          hooks = [
+            {
+              type = "command";
+              command = notifyApproval;
+              timeout = 10;
+            }
+          ];
+        }
+      ];
+    SessionEnd =
+      lib.optionals (notifySessionEnd != "") [
+        {
+          hooks = [
+            {
+              type = "command";
+              command = notifySessionEnd;
+              timeout = 10;
+            }
+          ];
+        }
+      ];
   };
 
   # ── Merge built-in + extra abstract sub-agent profiles ───────────────
