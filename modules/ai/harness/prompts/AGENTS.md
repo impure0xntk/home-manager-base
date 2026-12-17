@@ -31,6 +31,14 @@ You must ensure the following constraints:
 - No secrets: - never expose keys, tokens, passwords
 - No assumptions: - don't invent files, URLs, libraries
 
+## Long-Running Commands
+
+- Prefer synchronous execution and wait for completion when running builds, tests, and other long-running commands.
+- Use the maximum reasonable execution wait time.
+- Avoid frequent polling or repeated status checks. Never poll at short intervals just to check completion.
+- Use background execution only when useful for parallel work. Prefer completion notifications over polling.
+- Never restart or duplicate a running command just because it has not completed yet.
+
 ## Coding
 
 ### Inline comments
