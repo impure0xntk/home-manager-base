@@ -16,25 +16,29 @@
 # the hook JSON on stdin; jcode observers receive no stdin and carry the
 # state in JCODE_HOOK_* environment variables instead. Both are read here.
 #
-# Backends are chosen by the Nix options baked into the generated wrapper
-# this script is invoked through (see harness/notify.nix):
+# Backends are configured in Nix options and passed as command-line arguments:
+#   notify-dispatch.sh <complete|approval|session-end> <backend-name>...
 #
-#   local     notify-send (libnotify, which on WSL resolves to the Windows
-#             toast replacement)
-#   telegram  Apprise, with the bot token and chat id read from a sops env
-#             file at send time and never written into the store
-#   apprise   Apprise with a list of service URLs, likewise assembled from
-#             sops env files at send time
+# Backend environment variables:
+#   AI_HARNESS_NOTIFY_BACKEND_<NAME>_CMD   command or command template
+#   AI_HARNESS_NOTIFY_BACKEND_<NAME>_MODE  "stdin" or "template"
+#   AI_HARNESS_NOTIFY_BACKEND_<NAME>_ENV   optional environment file path
+#
+# String commands ("stdin" mode) receive JSON on stdin:
+#   {"event":"...","title":"...","body":"..."}
+#
+# Function commands ("template" mode) receive:
+#   AI_NOTIFY_TITLE
+#   AI_NOTIFY_BODY
+#
+# AI_HARNESS_NOTIFY_ENV_FILE contains the optional environment file path.
+# The file is never sourced by this dispatcher.
 #
 # An event with no selected backend, a missing env file or a failed send
-# never blocks or fails the session: like every other harness hook, this one
-# fails open and always exits 0. Sending to the outside world must not be
-# able to stall a turn. Complete events are debounced per session so a burst
-# of short turns does not become a burst of identical notifications; approval
-# events are never debounced, because the user is the thing being waited on.
+# never blocks or fails the session. This hook always exits 0.
 #
-# usage: notify-dispatch.sh <complete|approval|session-end> <backend>...
-# with AI_HARNESS_NOTIFY_* environment variables set by the wrapper.
+# Complete events are debounced per session. Approval and session-end events
+# are never debounced.
 
 set -uo pipefail
 
@@ -44,25 +48,24 @@ shift || true
 payload=$(cat 2>/dev/null || true)
 
 # --- normalise the payload -------------------------------------------------
-# Claude dialect carries everything on stdin; jcode carries it in the
-# environment and pipes nothing.
+
 session_id=""
 cwd="$PWD"
 status=""
-notification_type=""
 tool_name=""
 
 jq_get() {
   local expr=$1
+
   if [ -n "$payload" ]; then
-    printf '%s' "$payload" | jq -r "$expr // empty" 2>/dev/null || true
+    printf '%s' "$payload" |
+      jq -r "$expr // empty" 2>/dev/null || true
   fi
 }
 
 if [ -n "$payload" ]; then
   session_id=$(jq_get '.session_id')
   cwd=$(jq_get '.cwd // .working_dir')
-  notification_type=$(jq_get '.notification_type')
   tool_name=$(jq_get '.tool_name // .tool_input.name')
 fi
 
@@ -73,113 +76,134 @@ if [ -n "${JCODE_HOOK_EVENT:-}" ]; then
 fi
 
 [ -n "$cwd" ] || cwd="$PWD"
+
 host=$(hostname 2>/dev/null || echo unknown)
 repo=$(basename "$cwd")
 
 case "$event" in
   complete)
-    if [ -n "$status" ]; then
-      [ "$status" = error ] && word="failed" || word="completed"
-    elif [ -n "$notification_type" ] && [ "$notification_type" = "agent_completed" ]; then
-      word="completed"
+    if [ -n "$status" ] && [ "$status" = error ]; then
+      word="failed"
     else
       word="completed"
     fi
+
     title="Agent ${word}"
     body="${repo} on ${host}: turn ${word}"
     ;;
+
   approval)
-    word="approval needed"
     title="Agent approval needed"
+
     if [ -n "$tool_name" ]; then
       body="${repo} on ${host}: waiting for approval (${tool_name})"
     else
       body="${repo} on ${host}: waiting for approval"
     fi
     ;;
+
   session-end)
-    word="session ended"
     title="Agent session ended"
     body="${repo} on ${host}: session ended"
     ;;
+
   *)
     exit 0
     ;;
 esac
 
 # --- debounce complete events ----------------------------------------------
-# Turns can complete in rapid succession (retries, subagent churn); repeated
-# identical notifications are noise. Approval and session-end are one-off
-# events by nature and always go through.
+
 debounce_seconds=${AI_HARNESS_NOTIFY_DEBOUNCE_SECONDS:-0}
+
 if [ "$event" = complete ] && [ "$debounce_seconds" -gt 0 ] 2>/dev/null; then
-  state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/ai-harness/notify"
+  state_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/ai-harness/notify"
+
   mkdir -p "$state_dir" 2>/dev/null || true
+
   key=$(printf '%s' "${session_id:-$cwd}" | tr -c 'a-zA-Z0-9._-' '_')
   stamp_file="${state_dir}/${key}.complete"
+
   now=$(date +%s 2>/dev/null || echo 0)
   last=0
-  [ -f "$stamp_file" ] && last=$(cat "$stamp_file" 2>/dev/null || echo 0)
-  if [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ $((now - last)) -lt "$debounce_seconds" ]; then
+
+  if [ -f "$stamp_file" ]; then
+    last=$(cat "$stamp_file" 2>/dev/null || echo 0)
+  fi
+
+  if [ "$now" -gt 0 ] &&
+    [ "$last" -gt 0 ] &&
+    [ $((now - last)) -lt "$debounce_seconds" ]; then
     exit 0
   fi
+
   printf '%s' "$now" >"$stamp_file" 2>/dev/null || true
 fi
 
-# --- read a sops env file without evaluating it -----------------------------
-# The generated env files hold KEY=value lines assembled from sops
-# placeholders; reading them as data (never sourcing) keeps a compromised
-# secret file from executing code inside a hook that runs on every event.
-env_value() {
-  local file=$1 key=$2
-  [ -f "$file" ] || return 0
-  while IFS='=' read -r k v; do
-    case "$k" in
-      "$key")
-        v=${v#\"}
-        v=${v%\"}
-        v=${v#\'}
-        v=${v%\'}
-        printf '%s' "$v"
-        return 0
-        ;;
-      \#* | "") ;;
-    esac
-  done <"$file"
-}
+# --- prepare the backend payload -------------------------------------------
 
-# --- send to each selected backend ------------------------------------------
+backend_payload=$(
+  jq -cn \
+    --arg event "$event" \
+    --arg title "$title" \
+    --arg body "$body" \
+    '{event: $event, title: $title, body: $body}' 2>/dev/null
+) || backend_payload=""
+
+# --- send to each selected backend -----------------------------------------
+
 for backend in "$@"; do
-  case "$backend" in
-    local)
-      if command -v notify-send >/dev/null 2>&1; then
-        timeout 5 notify-send --category Agent --expire-time "${AI_HARNESS_NOTIFY_LOCAL_EXPIRE_MS:-10000}" "$title" "$body" >/dev/null 2>&1 || true
-      fi
+  prefix="AI_HARNESS_NOTIFY_BACKEND_${backend}"
+
+  cmd_var="${prefix}_CMD"
+  mode_var="${prefix}_MODE"
+  env_var="${prefix}_ENV"
+
+  cmd=${!cmd_var:-}
+  [ -n "$cmd" ] || continue
+
+  mode=${!mode_var:-stdin}
+  env_file=${!env_var:-}
+
+  # Skip backends whose configured environment file is unavailable.
+  if [ -n "$env_file" ] && [ ! -f "$env_file" ]; then
+    continue
+  fi
+
+  # Export the environment file path as data; never source the file.
+  if [ -n "$env_file" ]; then
+    export AI_HARNESS_NOTIFY_ENV_FILE="$env_file"
+  else
+    unset AI_HARNESS_NOTIFY_ENV_FILE || true
+  fi
+
+  case "$mode" in
+    template)
+      # The Nix module converts escaped placeholder arguments into quoted
+      # shell variable references. Runtime values are not interpolated into
+      # the command source passed to eval.
+      export AI_NOTIFY_TITLE="$title"
+      export AI_NOTIFY_BODY="$body"
+
+      eval "$cmd" >/dev/null 2>&1 || true
+
+      unset AI_NOTIFY_TITLE AI_NOTIFY_BODY
       ;;
-    telegram)
-      env_file=${AI_HARNESS_NOTIFY_TELEGRAM_ENV_FILE:-}
-      [ -n "$env_file" ] || continue
-      token=$(env_value "$env_file" TELEGRAM_BOT_TOKEN)
-      chat_id=$(env_value "$env_file" TELEGRAM_CHAT_ID)
-      [ -n "$token" ] && [ -n "$chat_id" ] || continue
-      # Apprise takes the token in the URL; build it here so the store never
-      # carries it and argv stays the only place it appears.
-      timeout 15 apprise --title "$title" --body "$body" "tgram://${token}/${chat_id}/" >/dev/null 2>&1 || true
+
+    stdin)
+      # String commands receive the normalized JSON payload on stdin.
+      printf '%s\n' "$backend_payload" |
+        bash -c "$cmd" >/dev/null 2>&1 || true
       ;;
-    apprise)
-      env_file=${AI_HARNESS_NOTIFY_APPRISE_ENV_FILE:-}
-      [ -n "$env_file" ] || continue
-      urls=$(env_value "$env_file" APPRISE_URLS)
-      [ -n "$urls" ] || continue
-      # APPRISE_URLS is space-separated; each entry is one service URL.
-      old_ifs=$IFS
-      IFS=' '
-      for url in $urls; do
-        timeout 15 apprise --title "$title" --body "$body" "$url" >/dev/null 2>&1 || true
-      done
-      IFS=$old_ifs
+
+    *)
+      # Unknown modes are ignored.
+      continue
       ;;
   esac
+
+  unset AI_HARNESS_NOTIFY_ENV_FILE || true
 done
 
 exit 0
+

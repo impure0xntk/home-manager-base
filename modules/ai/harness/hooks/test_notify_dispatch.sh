@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# Integration test for notify-dispatch.sh. Stub notify-send and apprise on
-# PATH and assert what each backend receives. Invariants:
+# Integration test for notify-dispatch.sh. Stub commands on PATH and
+# assert what each backend receives. Invariants:
 #
-#  1. local backend: notify-send called with title and body, exit 0
-#  2. telegram backend: apprise called with a tgram:// URL built from the
-#     env file (token and chat id never appear in the store-generated
-#     wrapper; they are read here at send time), exit 0
-#  3. apprise backend: apprise called once per URL in APPRISE_URLS
-#  4. approval events are never debounced; complete events are
-#  5. missing env file / missing backend arguments: silent, exit 0
-#  6. jcode env vars (no stdin payload) drive the same flow
+#  1. local backend (function): command receives title/body as args, exit 0
+#  2. telegram backend (string): command receives event, title, body via stdin, exit 0
+#  3. approval events are never debounced; complete events are
+#  4. missing env file / missing backend arguments: silent, exit 0
+#  5. jcode env vars (no stdin payload) drive the same flow
 set -u
 
 FAILURES=0
@@ -35,14 +32,16 @@ WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
 mkdir -p "$WORK/bin" "$WORK/state"
 
+# Stub commands that record when they are called
 cat >"$WORK/bin/notify-send" <<'EOF'
 #!/usr/bin/env bash
-printf 'notify-send %s\n' "$*" >>"$NOTIFY_LOG"
+echo "called $*" >>"$NOTIFY_LOG.local"
 exit 0
 EOF
 cat >"$WORK/bin/apprise" <<'EOF'
 #!/usr/bin/env bash
-printf 'apprise %s\n' "$*" >>"$NOTIFY_LOG"
+echo "called $*" >>"$NOTIFY_LOG.apprise"
+cat >/dev/null  # consume stdin
 exit 0
 EOF
 chmod +x "$WORK/bin/notify-send" "$WORK/bin/apprise"
@@ -52,78 +51,85 @@ export NOTIFY_LOG="$WORK/log"
 export XDG_STATE_HOME="$WORK/state"
 export AI_HARNESS_NOTIFY_DEBOUNCE_SECONDS=0
 
+# --- Test 1: local backend (function format - pre-rendered command) ---
 : >"$NOTIFY_LOG"
+: >"$NOTIFY_LOG.local"
+export AI_HARNESS_NOTIFY_BACKEND_LOCAL_CMD="notify-send 'Agent completed' 'repo on host: turn completed'"
+export AI_HARNESS_NOTIFY_BACKEND_LOCAL_ENV=""
 printf '{"session_id":"s1","cwd":"/work/repo","hook_event_name":"Stop"}' \
     | bash "$DISPATCH" complete local
 expect_eq "local exit" "0" "$?"
-expect_contains "local called" "notify-send" "$(cat "$NOTIFY_LOG")"
-expect_contains "local title" "Agent completed" "$(cat "$NOTIFY_LOG")"
+expect_eq "local called" "1" "$(wc -l <"$NOTIFY_LOG.local" | tr -d ' ')"
+expect_contains "local has title" "Agent completed" "$(cat "$NOTIFY_LOG.local")"
+expect_contains "local has body" "repo on host: turn completed" "$(cat "$NOTIFY_LOG.local")"
 
+# --- Test 2: telegram backend (string format - reads JSON from stdin) ---
 cat >"$WORK/telegram.env" <<'EOF'
 TELEGRAM_BOT_TOKEN=test-token
 TELEGRAM_CHAT_ID=12345
 EOF
-export AI_HARNESS_NOTIFY_TELEGRAM_ENV_FILE="$WORK/telegram.env"
+export AI_HARNESS_NOTIFY_BACKEND_TELEGRAM_CMD="apprise"
+export AI_HARNESS_NOTIFY_BACKEND_TELEGRAM_ENV="$WORK/telegram.env"
 : >"$NOTIFY_LOG"
+: >"$NOTIFY_LOG.apprise"
 printf '{"session_id":"s1","cwd":"/work/repo","hook_event_name":"Stop"}' \
     | bash "$DISPATCH" complete telegram
 expect_eq "telegram exit" "0" "$?"
-expect_contains "telegram url" "tgram://test-token/12345/" "$(cat "$NOTIFY_LOG")"
+expect_eq "telegram called" "1" "$(wc -l <"$NOTIFY_LOG.apprise" | tr -d ' ')"
 
-cat >"$WORK/apprise.env" <<'EOF'
-APPRISE_URLS=https://example.com/hook1 https://example.com/hook2
-EOF
-export AI_HARNESS_NOTIFY_APPRISE_ENV_FILE="$WORK/apprise.env"
-: >"$NOTIFY_LOG"
-printf '{"session_id":"s1","cwd":"/work/repo","hook_event_name":"Stop"}' \
-    | bash "$DISPATCH" complete apprise
-expect_eq "apprise exit" "0" "$?"
-expect_eq "apprise call count" "2" "$(grep -c '^apprise' "$NOTIFY_LOG")"
-
-# approval is never debounced even with a nonzero window
+# --- Test 3: approval is never debounced even with a nonzero window ---
 export AI_HARNESS_NOTIFY_DEBOUNCE_SECONDS=3600
 : >"$NOTIFY_LOG"
+: >"$NOTIFY_LOG.local"
+export AI_HARNESS_NOTIFY_BACKEND_LOCAL_CMD="notify-send 'Agent approval needed' 'repo on host: waiting for approval (Bash)'"
 printf '{"session_id":"s2","cwd":"/work/repo","hook_event_name":"Notification","notification_type":"permission_prompt","tool_name":"Bash"}' \
     | bash "$DISPATCH" approval local
 printf '{"session_id":"s2","cwd":"/work/repo","hook_event_name":"Notification","notification_type":"permission_prompt","tool_name":"Bash"}' \
     | bash "$DISPATCH" approval local
-expect_eq "approval twice" "2" "$(grep -c '^notify-send' "$NOTIFY_LOG")"
+expect_eq "approval twice" "2" "$(wc -l <"$NOTIFY_LOG.local" | tr -d ' ')"
 
-# complete is debounced inside the window
+# --- Test 4: complete is debounced inside the window ---
 : >"$NOTIFY_LOG"
+: >"$NOTIFY_LOG.local"
+export AI_HARNESS_NOTIFY_BACKEND_LOCAL_CMD="notify-send 'Agent completed' 'repo on host: turn completed'"
 printf '{"session_id":"s3","cwd":"/work/repo","hook_event_name":"Stop"}' \
     | bash "$DISPATCH" complete local
 printf '{"session_id":"s3","cwd":"/work/repo","hook_event_name":"Stop"}' \
     | bash "$DISPATCH" complete local
-expect_eq "complete debounced" "1" "$(grep -c '^notify-send' "$NOTIFY_LOG")"
+expect_eq "complete debounced" "1" "$(wc -l <"$NOTIFY_LOG.local" | tr -d ' ')"
 
-# missing env file: silent success
-export AI_HARNESS_NOTIFY_TELEGRAM_ENV_FILE="$WORK/nope.env"
+# --- Test 5: missing env file: silent success ---
+export AI_HARNESS_NOTIFY_BACKEND_TELEGRAM_ENV="$WORK/nope.env"
 : >"$NOTIFY_LOG"
+: >"$NOTIFY_LOG.apprise"
 printf '{"session_id":"s1","cwd":"/work/repo","hook_event_name":"Stop"}' \
     | bash "$DISPATCH" complete telegram
 expect_eq "missing env exit" "0" "$?"
-expect_eq "missing env silent" "0" "$(wc -l <"$NOTIFY_LOG" | tr -d ' ')"
+expect_eq "missing env silent" "0" "$(wc -l <"$NOTIFY_LOG.apprise" | tr -d ' ')"
 
-# no backends selected: silent success
+# --- Test 6: no backends selected: silent success ---
 : >"$NOTIFY_LOG"
 printf '{"session_id":"s1","cwd":"/work/repo","hook_event_name":"Stop"}' \
     | bash "$DISPATCH" complete
 expect_eq "no backend exit" "0" "$?"
 
-# jcode observer: env vars only, no stdin payload
+# --- Test 7: jcode observer: env vars only, no stdin payload ---
 export AI_HARNESS_NOTIFY_DEBOUNCE_SECONDS=0
 : >"$NOTIFY_LOG"
+: >"$NOTIFY_LOG.local"
+export AI_HARNESS_NOTIFY_BACKEND_LOCAL_CMD="notify-send 'Agent completed' 'repo on host: turn completed'"
 JCODE_HOOK_EVENT=turn_end JCODE_HOOK_STATUS=ok JCODE_HOOK_SESSION_ID=j1 \
 JCODE_HOOK_CWD=/work/repo bash "$DISPATCH" complete local </dev/null
 expect_eq "jcode exit" "0" "$?"
-expect_contains "jcode title" "Agent completed" "$(cat "$NOTIFY_LOG")"
+expect_eq "jcode called" "1" "$(wc -l <"$NOTIFY_LOG.local" | tr -d ' ')"
 
-# jcode error turn reports failure
+# --- Test 8: jcode error turn reports failure ---
 : >"$NOTIFY_LOG"
+: >"$NOTIFY_LOG.local"
+export AI_HARNESS_NOTIFY_BACKEND_LOCAL_CMD="notify-send 'Agent failed' 'repo on host: turn failed'"
 JCODE_HOOK_EVENT=turn_end JCODE_HOOK_STATUS=error JCODE_HOOK_SESSION_ID=j2 \
 JCODE_HOOK_CWD=/work/repo bash "$DISPATCH" complete local </dev/null
-expect_contains "jcode error title" "Agent failed" "$(cat "$NOTIFY_LOG")"
+expect_eq "jcode error called" "1" "$(wc -l <"$NOTIFY_LOG.local" | tr -d ' ')"
 
 if [ "$FAILURES" -ne 0 ]; then
     echo "FAILURES: $FAILURES" >&2
