@@ -411,8 +411,7 @@ in
     ];
     programs.neovim = {
       enable = true;
-      # For vscode-neovim. requires at least later than 0.10.0
-      package = pkgs.unstable.neovim-unwrapped;
+      package = pkgs.stable.neovim-unwrapped;
       withRuby = false;
       withPython3 = false;
       withNodeJs = false;
