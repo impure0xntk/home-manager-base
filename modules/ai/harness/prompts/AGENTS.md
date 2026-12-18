@@ -41,6 +41,11 @@ You must ensure the following constraints:
 
 ## Coding
 
+### File edits
+
+- Use built-in file-editing tools (`Edit`, `Write`, `apply_patch`) instead of shell commands (`sed -i`, `tee`, redirection) whenever possible.
+- PostToolUse/AfterFileEdit hooks read path and patch fields from tool input to run syntax, format, and diff-lint checks; shell-based file edits can bypass those checks.
+
 ### Inline comments
 
 - Inline comments are terse. Prefer end-of-line when short enough.
